@@ -1,0 +1,714 @@
+{
+  "namespace": "hi-fi",
+  "sdk": "0.164.0",
+  "summary": "Guest WiFi experience automation for hotels: per-room hotspot credentials on a MikroTik router, issued at check-in and revoked at check-out.",
+  "setup": {
+    "description": "Hi-Fi's onboarding (the page's /setup wizard) writes these to the hifi-config table, which the function reads on every call. Room types and rooms are set up in the same wizard. Not read by the platform today.",
+    "fields": [
+      {
+        "id": "router_host",
+        "label": "Router host",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "router_port",
+        "label": "REST API port",
+        "type": "number",
+        "default": 443
+      },
+      {
+        "id": "router_username",
+        "label": "Router username",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "router_password",
+        "label": "Router password",
+        "type": "password",
+        "required": true
+      },
+      {
+        "id": "hotspot_server",
+        "label": "Hotspot server",
+        "type": "text",
+        "default": "all"
+      },
+      {
+        "id": "wifi_network",
+        "label": "Guest WiFi network name",
+        "type": "text"
+      },
+      {
+        "id": "default_checkout_hours",
+        "label": "Default checkout (hours)",
+        "type": "number",
+        "default": 72
+      },
+      {
+        "id": "password_length",
+        "label": "Password length",
+        "type": "number",
+        "default": 8
+      },
+      {
+        "id": "password_charset",
+        "label": "Password characters",
+        "type": "select",
+        "options": [
+          "lower",
+          "alnum",
+          "letters",
+          "digits",
+          "symbols"
+        ],
+        "default": "lower"
+      },
+      {
+        "id": "auto_revoke",
+        "label": "Revoke WiFi at checkout",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  },
+  "actions": [
+    {
+      "name": "check_in_guest",
+      "title": "Check in a guest and activate their WiFi",
+      "description": "Checks a guest into a room: creates a hotspot user on the router with a fresh password, applies the room type's speed and device limit, records the credential, and marks the room occupied. Returns the username, password, expiry and a welcome card link.",
+      "risk": "external",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Check {guest_name} into room {room_number} and activate WiFi?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "room_number": {
+            "type": "string",
+            "description": "Room number, e.g. \"101\""
+          },
+          "guest_name": {
+            "type": "string",
+            "description": "The guest's full name"
+          },
+          "validity_hours": {
+            "type": "integer",
+            "description": "How long the WiFi works, in hours. Leave out to use the hotel's default checkout hours."
+          },
+          "room_type": {
+            "type": "string",
+            "description": "One of the hotel's own room types (see list_room_types). Leave out to keep the room's type."
+          },
+          "protection_profile": {
+            "type": "string",
+            "description": "Protection profile for a child, e.g. \"child-safe\" or \"teen-safe\". Leave out for the hotel's default."
+          }
+        },
+        "required": [
+          "room_number",
+          "guest_name"
+        ]
+      }
+    },
+    {
+      "name": "check_out_guest",
+      "title": "Check out a guest and revoke their WiFi",
+      "description": "Checks a guest out: removes the room's hotspot user from the router (disconnecting their devices), marks the credential revoked, and marks the room vacant.",
+      "risk": "external",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Check out room {room_number} and revoke its WiFi?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "room_number": {
+            "type": "string",
+            "description": "Room number"
+          }
+        },
+        "required": [
+          "room_number"
+        ]
+      }
+    },
+    {
+      "name": "revoke_wifi",
+      "title": "Turn off a guest's WiFi",
+      "description": "Turns a room's WiFi off immediately without checking the guest out: removes the router login, disconnects their devices and revokes the credential. Rotating the password restores it.",
+      "risk": "external",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Turn off WiFi for room {room_number}?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "room_number": {
+            "type": "string",
+            "description": "Room number"
+          }
+        },
+        "required": [
+          "room_number"
+        ]
+      }
+    },
+    {
+      "name": "rotate_password",
+      "title": "Rotate a room's WiFi password",
+      "description": "Issues a new WiFi password for an occupied room: revokes the old credential, replaces the hotspot user on the router, and keeps the guest and expiry unchanged. Connected devices must sign in again.",
+      "risk": "external",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Rotate the WiFi password for room {room_number}?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "room_number": {
+            "type": "string",
+            "description": "Room number"
+          }
+        },
+        "required": [
+          "room_number"
+        ]
+      }
+    },
+    {
+      "name": "get_room_status",
+      "title": "Get a room's WiFi status",
+      "description": "Reports a room's guest, credentials, expiry, whether it is overdue, and live router data: connected devices, their IP addresses, session uptime and bytes used.",
+      "risk": "read",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "room_number": {
+            "type": "string",
+            "description": "Room number"
+          }
+        },
+        "required": [
+          "room_number"
+        ]
+      }
+    },
+    {
+      "name": "list_room_types",
+      "title": "List the hotel's room types",
+      "description": "Lists the hotel's room types with each one's WiFi speed, device limit, and how many rooms of that type exist and are vacant.",
+      "risk": "read",
+      "via": {
+        "table": "room_types",
+        "phase": "pre_save_hook"
+      },
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "upsert_room",
+      "title": "Add or update a room",
+      "description": "Adds a room, or changes an existing room's floor or room type. A guest staying in the room is never touched.",
+      "risk": "write",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Save room {room_number}?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "room_number": {
+            "type": "string",
+            "description": "Room number or name, e.g. \"101\" or \"Garden Villa\""
+          },
+          "floor": {
+            "type": "string",
+            "description": "Floor. Leave out to keep it, or for a new numbered room to take it from the number (101 is floor 1)."
+          },
+          "room_type": {
+            "type": "string",
+            "description": "Room type. Required for a new room; leave out to keep an existing room's."
+          }
+        },
+        "required": [
+          "room_number"
+        ]
+      }
+    },
+    {
+      "name": "add_room_range",
+      "title": "Add a range of rooms",
+      "description": "Adds numbered rooms in one go, like 101 to 110, all of one room type. Rooms already listed are skipped.",
+      "risk": "write",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Add rooms {from_number} to {to_number}?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "from_number": {
+            "type": "integer",
+            "description": "First room number"
+          },
+          "to_number": {
+            "type": "integer",
+            "description": "Last room number, at most 100 rooms on"
+          },
+          "room_type": {
+            "type": "string",
+            "description": "One of the hotel's room types (see list_room_types)."
+          },
+          "floor": {
+            "type": "string",
+            "description": "Floor for all of them. Leave out to take each from its number."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Text before each number, e.g. \"B\" for B101. Usually left out."
+          }
+        },
+        "required": [
+          "from_number",
+          "to_number",
+          "room_type"
+        ]
+      }
+    },
+    {
+      "name": "upsert_room_type",
+      "title": "Add or update a room type",
+      "description": "Adds a room type, or changes an existing one's WiFi speed or device limit, and brings the router's profile for it in line.",
+      "risk": "external",
+      "via": {
+        "table": "room_types",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Save room type {name}?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Room type name, e.g. \"Deluxe\""
+          },
+          "speed": {
+            "type": "string",
+            "enum": [
+              "basic",
+              "standard",
+              "fast",
+              "premium",
+              "unlimited"
+            ],
+            "description": "Speed tier: basic 10 Mbps, standard 20, fast 50, premium 100, unlimited."
+          },
+          "rate_limit": {
+            "type": "string",
+            "description": "A custom RouterOS rate limit instead of a tier, \"rx/tx\" in bits, e.g. \"30M/30M\"."
+          },
+          "max_devices": {
+            "type": "integer",
+            "description": "Devices one guest can connect at once, 1 to 50."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    },
+    {
+      "name": "update_settings",
+      "title": "Change Hi-Fi's settings",
+      "description": "Changes any of: the router's host, port, username or password, the hotspot server, the guest WiFi network name, default checkout hours, password length and characters, and whether checkout revokes WiFi. Only the fields given change; a router change is tested at once.",
+      "risk": "external",
+      "via": {
+        "table": "config",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Change Hi-Fi's settings?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "router_host": {
+            "type": "string",
+            "description": "Router IP or hostname"
+          },
+          "router_port": {
+            "type": "integer",
+            "description": "Router REST API port, usually 443"
+          },
+          "router_username": {
+            "type": "string"
+          },
+          "router_password": {
+            "type": "string"
+          },
+          "hotspot_server": {
+            "type": "string",
+            "description": "Hotspot server name, or \"all\""
+          },
+          "wifi_network": {
+            "type": "string",
+            "description": "Guest WiFi network name printed on welcome cards"
+          },
+          "default_checkout_hours": {
+            "type": "integer",
+            "description": "Hours WiFi lasts when a check-in gives none"
+          },
+          "password_length": {
+            "type": "integer",
+            "description": "6 to 32 characters"
+          },
+          "password_charset": {
+            "type": "string",
+            "enum": [
+              "lower",
+              "alnum",
+              "letters",
+              "digits",
+              "symbols"
+            ],
+            "description": "lower: lowercase letters and digits (the default, no Shift needed); alnum: mixed case; letters; digits; symbols."
+          },
+          "auto_revoke": {
+            "type": "boolean",
+            "description": "Whether checkout turns WiFi off at once"
+          }
+        }
+      }
+    },
+    {
+      "name": "setup_protection_profiles",
+      "title": "Set up kids' protection profiles",
+      "description": "Creates the starter protection profiles (Unrestricted, Child Safe, Teen Safe) in Hi-Fi and puts their site blocks on the router. Safe to run again: existing profiles are kept.",
+      "risk": "external",
+      "via": {
+        "table": "protection_profiles",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Set up the kids' protection profiles?",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "update_protection_profile",
+      "title": "Change a protection profile",
+      "description": "Changes or creates a protection profile: the sites it blocks, its description, and whether new check-ins get it by default. The router's blocks are updated at once.",
+      "risk": "external",
+      "via": {
+        "table": "protection_profiles",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Save protection profile {profile_name}?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "profile_name": {
+            "type": "string",
+            "description": "e.g. \"child-safe\", or a new name to create one"
+          },
+          "blocked_domains": {
+            "type": "string",
+            "description": "The full list of sites to block, separated by commas, e.g. \"tiktok.com, roblox.com\". Replaces the current list."
+          },
+          "description": {
+            "type": "string",
+            "description": "A short description staff will see"
+          },
+          "is_default": {
+            "type": "boolean",
+            "description": "Give this profile to new check-ins by default"
+          }
+        },
+        "required": [
+          "profile_name"
+        ]
+      }
+    },
+    {
+      "name": "assign_protection_profile",
+      "title": "Change a guest's protection",
+      "description": "Changes the protection profile of a room's guest without changing their WiFi password. Their devices reconnect by themselves under the new protection.",
+      "risk": "external",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Change room {room_number}'s protection to {profile_name}?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "room_number": {
+            "type": "string",
+            "description": "Room number"
+          },
+          "profile_name": {
+            "type": "string",
+            "description": "A protection profile, or \"unrestricted\" for none"
+          }
+        },
+        "required": [
+          "room_number",
+          "profile_name"
+        ]
+      }
+    },
+    {
+      "name": "bulk_check_in",
+      "title": "Check in a group of guests",
+      "description": "Checks in many guests at once, for a tour group, wedding block or conference. Activates WiFi for each room and reports which succeeded and which failed, without stopping at the first failure.",
+      "risk": "external",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "guests": {
+            "type": "array",
+            "description": "One entry per room.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "room_number": {
+                  "type": "string"
+                },
+                "guest_name": {
+                  "type": "string"
+                },
+                "validity_hours": {
+                  "type": "integer"
+                },
+                "room_type": {
+                  "type": "string",
+                  "description": "One of the hotel's own room types (see list_room_types). Leave out to keep the room's type."
+                },
+                "protection_profile": {
+                  "type": "string",
+                  "description": "Protection profile for a child, e.g. \"child-safe\" or \"teen-safe\". Leave out for the hotel's default."
+                }
+              },
+              "required": [
+                "room_number",
+                "guest_name"
+              ]
+            }
+          },
+          "validity_hours": {
+            "type": "integer",
+            "description": "Default validity for entries that give none. Leave out to use the hotel's default checkout hours."
+          }
+        },
+        "required": [
+          "guests"
+        ]
+      }
+    },
+    {
+      "name": "security_audit",
+      "title": "Run a WiFi security audit",
+      "description": "Cross-checks the router against the room and credential records. Flags expired credentials still on the router, sessions for unknown users, credentials on vacant rooms, orphan router users, device-limit breaches, overdue checkouts, stale credentials and disabled users.",
+      "risk": "read",
+      "via": {
+        "table": "router_status",
+        "phase": "pre_save_hook"
+      },
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "transfer_guest",
+      "title": "Move a guest to another room",
+      "description": "Moves a guest from one room to a vacant room: their WiFi moves with them under the new room's username, the old room is revoked and freed, and the stay's expiry is kept.",
+      "risk": "external",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Move the guest in room {from_room} to room {to_room}?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "from_room": {
+            "type": "string",
+            "description": "The guest's current room"
+          },
+          "to_room": {
+            "type": "string",
+            "description": "A vacant room to move them to"
+          }
+        },
+        "required": [
+          "from_room",
+          "to_room"
+        ]
+      }
+    },
+    {
+      "name": "extend_stay",
+      "title": "Extend a guest's stay and WiFi",
+      "description": "Extends an occupied room's checkout time and WiFi validity by a number of hours, on the router and in the records.",
+      "risk": "external",
+      "via": {
+        "table": "guest_rooms",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Extend room {room_number} by {extra_hours} hours?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "room_number": {
+            "type": "string",
+            "description": "Room number"
+          },
+          "extra_hours": {
+            "type": "integer",
+            "description": "Hours to add. 24 per extra night.",
+            "default": 24
+          }
+        },
+        "required": [
+          "room_number"
+        ]
+      }
+    },
+    {
+      "name": "get_router_health",
+      "title": "Check the WiFi router's health",
+      "description": "Reports whether the hotel's router is reachable, with its model, RouterOS version, uptime, CPU load, memory, hotspot users and active sessions.",
+      "risk": "read",
+      "via": {
+        "table": "router_status",
+        "phase": "pre_save_hook"
+      },
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "set_hotspot_power",
+      "title": "Turn guest WiFi on or off",
+      "description": "Pauses or resumes the hotel's guest WiFi for every guest at once by switching the router's hotspot server off or on, or reports whether it is on. While paused, no guest can connect.",
+      "risk": "external",
+      "via": {
+        "table": "router_status",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Turn the hotel's guest WiFi {state}?",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "on",
+              "off",
+              "status"
+            ],
+            "description": "on to resume guest WiFi, off to pause it for every guest, status to only report whether it is on."
+          }
+        }
+      }
+    },
+    {
+      "name": "revoke_expired",
+      "title": "Revoke every expired WiFi credential",
+      "description": "Removes every hotspot user whose credential has expired from the router, disconnecting those devices, and marks the credentials expired. Rooms keep their guests.",
+      "risk": "external",
+      "via": {
+        "table": "router_status",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Remove every expired WiFi credential from the router?",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "fix_audit_issues",
+      "title": "Fix security audit issues",
+      "description": "Fixes what the security audit found: removes expired, orphan and disabled logins, clears WiFi left on vacant rooms, disconnects unknown sessions and devices over the limit, and refreshes stale passwords. Overdue guests are only checked out when that room is named.",
+      "risk": "external",
+      "via": {
+        "table": "router_status",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Fix the audit's issues?",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "issue_type": {
+            "type": "string",
+            "enum": [
+              "expired_active",
+              "unknown_session",
+              "vacant_with_credentials",
+              "orphan_router_user",
+              "device_limit_exceeded",
+              "overdue_checkout",
+              "stale_credential",
+              "disabled_user"
+            ],
+            "description": "Fix only this kind. Leave out for all."
+          },
+          "room_or_login": {
+            "type": "string",
+            "description": "Fix only the issues of this room number or router login."
+          }
+        }
+      }
+    },
+    {
+      "name": "seed_demo_audit_issues",
+      "title": "Plant demo audit issues",
+      "description": "For trying the security audit on a test router: creates one real instance of each issue that needs no live device (orphan, disabled and expired logins, a stale password, a vacant room with WiFi, an overdue guest), all named demo.",
+      "risk": "external",
+      "via": {
+        "table": "router_status",
+        "phase": "pre_save_hook"
+      },
+      "confirm": "Plant demo audit issues on the router?",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ],
+  "function": {
+    "entrypoint": "app.main:main"
+  },
+  "runtime": {
+    "default": "docker",
+    "docker": {
+      "host": "127.0.0.1",
+      "port": 8000
+    }
+  }
+}

@@ -1,0 +1,8 @@
+# Build output: `workpeg ui build` writes it, and Workpeg builds its own.
+ui/dist/
+__pycache__/
+*.pyc
+# Local secrets never belong here (WORKPEG_PK lives in your shell).
+.env
+.env.*
+*.tmp
