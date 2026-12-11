@@ -11,7 +11,9 @@ compiled subset doesn't have. It is labelled as one.
 """
 from workpeg import *
 
-from components import EmptyState, ErrorState, LoadingState, PageBody
+from components import (
+    EmptyState, ErrorState, LoadingState, PageBody, PageHeader,
+)
 
 ROOMS_NS = "hifi-guest-rooms"
 TYPES_NS = "hifi-room-types"
@@ -242,28 +244,35 @@ class WelcomePage(App):
         return PageBody(
             Column(
                 Row(
-                    Button("Rooms", icon="arrow-left", variant="link-gray",
-                           on_click=self.back),
-                    Spacer(),
-                    Button("Copy Password", icon="copy",
-                           variant="outline-gray",
-                           on_click=self.copy_password,
-                           visible=self.found and self.guest != ""),
-                    Button("Print or Save", icon="printer",
-                           variant="outline-gray",
-                           on_click=self.export,
-                           visible=self.found and self.guest != ""),
-                    Button("Show to Guest", icon="maximize",
-                           on_click=self.show_to_guest,
-                           visible=self.found and self.guest != ""),
-                    gap=8, align="center",
+                    Button("Back to Rooms", icon="arrow-left",
+                           variant="link-gray", on_click=self.back),
+                    align="center",
+                ),
+                PageHeader(
+                    "id-badge-2", f"Room {self.room_number}'s WiFi card",
+                    "Show it to the guest, print it, or copy the password.",
+                    Wrap(
+                        Button("", icon="copy", variant="outline-gray",
+                               aria_label="Copy the password",
+                               title="Copy the password",
+                               on_click=self.copy_password,
+                               visible=self.found and self.guest != ""),
+                        Button("Print or Save", icon="printer",
+                               variant="outline-gray",
+                               on_click=self.export,
+                               visible=self.found and self.guest != ""),
+                        Button("Show to Guest", icon="maximize",
+                               on_click=self.show_to_guest,
+                               visible=self.found and self.guest != ""),
+                        spacing=8, run_spacing=8,
+                    ),
                 ),
                 self.body(),
                 Modal(
                     Column(
                         Image(self.png, alt=f"WiFi card for room "
                                             f"{self.room_number}",
-                              radius=4),
+                              radius=16),
                         Text(f"To save it: right-click the card and choose "
                              f"Save. To print: press "
                              f"{'Cmd' if platform() == 'mac' else 'Ctrl'}+P.",
@@ -311,10 +320,10 @@ class WelcomePage(App):
     def card(self):
         return Canvas(
             # the card and its shadow
-            Rect(x=20, y=20, w=560, h=820, radius=4, fill="#ffffff",
+            Rect(x=20, y=20, w=560, h=820, radius=16, fill="#ffffff",
                  shadow="rgba(15,23,42,0.22)", shadow_blur=32, shadow_y=12),
             # gradient header: rounded on top, squared where it meets the body
-            Rect(x=20, y=20, w=560, h=250, radius=4,
+            Rect(x=20, y=20, w=560, h=250, radius=16,
                  fill={"linear": [20, 20, 580, 270],
                        "stops": [[0, "#0e7490"], [0.55, "#0891b2"],
                                  [1, "#4f46e5"]]}),
@@ -352,7 +361,7 @@ class WelcomePage(App):
 
             # the credential block
             Group(
-                Rect(x=0, y=0, w=460, h=212, radius=4, fill="#f1f5f9",
+                Rect(x=0, y=0, w=460, h=212, radius=12, fill="#f1f5f9",
                      stroke="#e2e8f0", width=1),
                 Rect(x=0, y=0, w=6, h=212, radius=3, fill="#0891b2"),
                 CanvasText("WiFi network", x=28, y=42, fill="#64748b",
@@ -387,7 +396,7 @@ class WelcomePage(App):
 
             # QR placeholder (not scannable, and says so)
             Group(
-                Rect(x=0, y=0, w=128, h=128, radius=4, fill="#ffffff",
+                Rect(x=0, y=0, w=128, h=128, radius=8, fill="#ffffff",
                      stroke="#94a3b8", width=2, dash=[6, 5]),
                 *[Rect(x=p[0], y=p[1], w=30, h=30, radius=4,
                        fill="#0f172a", opacity=0.75)

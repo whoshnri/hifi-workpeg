@@ -65,7 +65,9 @@ class RoomsPage(App):
     status_filter = State("all")
     reveal = State(False)
     n_occupied = State(0)
+    n_vacant = State(0)
     n_overdue = State(0)
+    busy_id = State(0)             # the row a one-click action is working on
 
     dialog = State("")
     dialog_title = State("")
@@ -75,6 +77,15 @@ class RoomsPage(App):
     checkin_room = State("")
     guest_name = State("")
     hours = State("72")
+    stay_pick = State("72")        # a quick length below, or "other"
+    quick_stays = State([
+        {"value": "12", "label": "Today only"},
+        {"value": "24", "label": "1 night"},
+        {"value": "48", "label": "2 nights"},
+        {"value": "72", "label": "3 nights"},
+        {"value": "168", "label": "1 week"},
+        {"value": "other", "label": "Other…"},
+    ])
     room_type = State("")
     extra = State("24")
     transfer_to = State("")
@@ -84,6 +95,10 @@ class RoomsPage(App):
 
     async def on_mount(self):
         biz = route.business_id                   # before the first await
+        # Links from the dashboard: ?show=overdue (or occupied, vacant)
+        # opens the list filtered; ?checkin=1 opens the check-in form.
+        show = query.show
+        start = query.checkin
         set_title("Hi-Fi · Rooms")
         on_table_change(self.changed)
         set_interval(self.poll, POLL_MS)
@@ -91,6 +106,11 @@ class RoomsPage(App):
         self.biz = biz
         store.page_title = "Rooms"
         await self.load()
+        if show == "overdue" or show == "occupied" or show == "vacant":
+            self.status_filter = show
+            self.refilter()
+        if start == "1" and not self.needs_setup and self.error == "":
+            self.open_check_in("")
 
     async def settle(self):
         """Wait one tick. A state change while the page's first draw is
@@ -338,6 +358,7 @@ class RoomsPage(App):
         self.view = items
         self.vacant_options = vacant_rooms
         self.n_occupied = occupied
+        self.n_vacant = len(vacant_rooms)
         self.n_overdue = overdue
         self.floor_options = [{"value": "all", "label": "All floors"}] + [
             {"value": f, "label": f"Floor {f}"} for f in sorted(floors)]
@@ -396,6 +417,9 @@ class RoomsPage(App):
             return
         self.guest_name = ""
         self.hours = self.default_hours
+        self.stay_pick = (self.default_hours
+                          if any(o["value"] == self.default_hours
+                                 for o in self.quick_stays) else "other")
         self.for_child = False
         self.child_profile = (self.protect_options[0]["value"]
                               if len(self.protect_options) > 0 else "")
@@ -450,6 +474,29 @@ class RoomsPage(App):
 
     def set_hours(self, value):
         self.hours = value
+
+    def set_stay_pick(self, value):
+        """A quick length sets the hours at once; Other shows the full
+        list, starting from what was picked."""
+        self.stay_pick = value
+        if value != "other":
+            self.hours = value
+
+    async def submit_check_in(self, value):
+        """Enter in the guest's name checks them in: the room and stay are
+        already filled in for the usual case."""
+        await self.send("check_in")
+
+    async def quick_extend(self, row_id):
+        """One more night in one press, from the room's row. The longer
+        choices stay in the menu's Add More Time."""
+        if self.busy:
+            return
+        self.target_id = row_id
+        self.extra = "24"
+        self.busy_id = row_id
+        await self.send("extend")
+        self.busy_id = 0
 
     def set_room_type(self, value):
         self.room_type = value
@@ -625,11 +672,24 @@ class RoomsPage(App):
 
     def refresh_button(self):
         if self.syncing:
-            return Button("Refreshing…", disabled=True,
+            return Button("", icon="refresh", aria_label="Refreshing",
+                          variant="outline-gray", disabled=True,
                           visible=not self.needs_setup)
         else:
-            return Button("Refresh", icon="refresh", variant="outline-gray",
+            return Button("", icon="refresh", variant="outline-gray",
+                          aria_label="Refresh from the router",
+                          title="Read the router now",
                           on_click=self.refresh,
+                          visible=not self.needs_setup)
+
+    def check_in_button(self):
+        if self.n_vacant == 0:
+            return Button("Check In Guest", icon="user-plus",
+                          disabled=True, title="Every room has a guest",
+                          visible=not self.needs_setup)
+        else:
+            return Button("Check In Guest", icon="user-plus",
+                          on_click=lambda: self.open_check_in(""),
                           visible=not self.needs_setup)
 
     def friendly(self, raw):
@@ -688,15 +748,13 @@ class RoomsPage(App):
         return PageBody(
             Column(
                 PageHeader(
-                    "Rooms",
-                    f"{len(self.view)} rooms · {self.n_occupied} with guests "
-                    f"· {self.n_overdue} overdue",
-                    Wrap(
+                    "bed", "Rooms",
+                    f"{self.n_occupied} of {len(self.view)} rooms have a "
+                    f"guest · {self.n_vacant} ready",
+                    Row(
                         self.refresh_button(),
-                        Button("Give WiFi", icon="wifi",
-                               on_click=lambda: self.open_check_in(""),
-                               visible=not self.needs_setup),
-                        spacing=8, run_spacing=8,
+                        self.check_in_button(),
+                        gap=8, align="center",
                     ),
                 ),
                 self.body(),
@@ -737,7 +795,7 @@ class RoomsPage(App):
                     TableCell(title="Devices"),
                     TableCell(title="Password"),
                     TableCell(title="Leaves"),
-                    TableCell(title=""),
+                    TableCell(title="Actions"),
                 ),
                 *[TableRow(
                     TableCell(Roomy(Column(
@@ -757,27 +815,33 @@ class RoomsPage(App):
                     TableCell(self.actions(v)),
                 ) for v in self.shown],
                 toolbar=Wrap(
-                    Input(TextInput(value=self.query,
-                                    on_change=self.set_query,
-                                    placeholder="Find a room or guest"),
-                          label=""),
-                    Select(options=self.floor_options, value=self.floor,
-                           on_change=self.set_floor),
                     ToggleGroup(
-                        ToggleButton(Text("All"), value="all"),
-                        ToggleButton(Text("Guests"), value="occupied"),
-                        ToggleButton(Text("Empty"), value="vacant"),
-                        ToggleButton(Dot(), Text("Overdue"), value="overdue"),
+                        ToggleButton(Text(f"All {len(self.view)}"),
+                                     value="all"),
+                        ToggleButton(Text(f"Guests {self.n_occupied}"),
+                                     value="occupied"),
+                        ToggleButton(Text(f"Empty {self.n_vacant}"),
+                                     value="vacant"),
+                        ToggleButton(Dot(), Text(f"Overdue {self.n_overdue}"),
+                                     value="overdue"),
                         value=self.status_filter,
                         on_change=self.set_status_filter,
                         label="Show",
                     ),
+                    Input(Icon("search"),
+                          TextInput(value=self.query,
+                                    on_change=self.set_query,
+                                    placeholder="Room number or guest"),
+                          label=""),
+                    Select(options=self.floor_options, value=self.floor,
+                           on_change=self.set_floor),
                     Switch(checked=self.reveal, on_change=self.set_reveal,
                            label="Show passwords"),
-                    spacing=16, run_spacing=8,
+                    spacing=16, run_spacing=8, cross_alignment="center",
                 ),
                 footer=Text(f"Showing {len(self.shown)} of {len(self.view)} "
-                            f"rooms", variant="caption"),
+                            f"rooms. +1 night adds a night to the stay and "
+                            f"the WiFi in one press.", variant="caption"),
                 key="rooms-table",
             )
 
@@ -794,7 +858,8 @@ class RoomsPage(App):
             return Row(
                 Text(v["password"] if self.reveal else "••••••••",
                      style={"fontFamily": "ui-monospace, monospace"}),
-                Button("Copy", icon="copy", variant="ghost-gray",
+                Button("", icon="copy", variant="ghost-gray", size="sm",
+                       aria_label=f"Copy room {v['room']}'s password",
                        title="Copy the password",
                        on_click=lambda: self.copy_pw(v["room"],
                                                      v["password"])),
@@ -812,59 +877,82 @@ class RoomsPage(App):
             return Text(v["checkout"], variant="muted")
 
     def actions(self, v):
-        """An empty room's one action, or an occupied room's actions in a
-        dropdown: the everyday ones first, the two that end something after
-        a divider. Each opens its own dialog, so nothing happens from the
-        menu alone."""
+        """The everyday action sits on the row itself, so most desk work
+        is one press: Check In on an empty room; +1 night, and Check Out
+        once the guest is overdue, on an occupied one. Everything else is
+        in the ••• menu. Anything that ends something still asks first."""
         if v["vacant"]:
             return Row(
-                Button("Give WiFi", icon="wifi", variant="outline-gray",
+                Button("Check In", icon="user-plus", variant="outline-color",
+                       size="sm",
                        on_click=lambda: self.open_check_in(v["room"])),
-                Button("Remove", icon="trash", variant="ghost-gray",
+                Button("", icon="trash", variant="ghost-gray", size="sm",
+                       aria_label=f"Remove room {v['room']}",
                        title="Remove this room (managers only)",
                        on_click=lambda: self.open_dialog("remove_room",
                                                          v["id"])),
                 gap=4, align="center",
             )
         else:
-            return Menu(
-                Button("Manage", icon="chevron-down", icon_position="right",
-                       variant="outline-gray"),
-                Button("WiFi Card", icon="id-badge-2", variant="ghost-gray",
-                       full_width=True,
+            return Row(
+                self.extend_button(v),
+                Button("Check Out", icon="logout", variant="outline-gray",
+                       size="sm",
+                       on_click=lambda: self.open_dialog("check_out",
+                                                         v["id"]),
+                       visible=v["overdue"]),
+                Button("", icon="id-badge-2", variant="ghost-gray",
+                       size="sm",
+                       aria_label=f"Room {v['room']}'s WiFi card",
+                       title="Show or print the WiFi card",
                        on_click=lambda: self.open_card(v["room"]),
                        visible=v["wifi_on"]),
-                Button("Add More Time", icon="clock-plus",
-                       variant="ghost-gray", full_width=True,
-                       on_click=lambda: self.open_dialog("extend", v["id"])),
-                Button("Move to Another Room", icon="arrows-exchange",
-                       variant="ghost-gray", full_width=True,
-                       on_click=lambda: self.open_dialog("transfer",
-                                                         v["id"])),
-                Button("New Password", icon="key", variant="ghost-gray",
-                       full_width=True,
-                       on_click=lambda: self.open_dialog("rotate", v["id"]),
-                       visible=v["wifi_on"]),
-                Button("Turn WiFi Back On", icon="wifi", variant="ghost-gray",
-                       full_width=True,
-                       on_click=lambda: self.open_dialog("rotate", v["id"]),
-                       visible=not v["wifi_on"]),
-                Button("Kids' Protection", icon="mood-kid",
-                       variant="ghost-gray", full_width=True,
-                       on_click=lambda: self.open_dialog("protect", v["id"]),
-                       visible=v["wifi_on"]),
-                Divider(),
-                Button("Turn Off WiFi", icon="wifi-off", variant="ghost-gray",
-                       error=True, full_width=True,
-                       on_click=lambda: self.open_dialog("revoke_wifi",
-                                                         v["id"]),
-                       visible=v["wifi_on"]),
-                Button("Check Out", icon="logout", variant="ghost-gray",
-                       full_width=True,
-                       on_click=lambda: self.open_dialog("check_out",
-                                                         v["id"])),
-                placement="bottom",
+                self.more_menu(v),
+                gap=4, align="center",
             )
+
+    def extend_button(self, v):
+        if self.busy and self.busy_id == v["id"]:
+            return Button("Adding…", size="sm", variant="outline-gray",
+                          disabled=True)
+        else:
+            return Button("+1 night", icon="clock-plus", size="sm",
+                          variant="outline-gray",
+                          title="Add one night to the stay and the WiFi",
+                          on_click=lambda: self.quick_extend(v["id"]))
+
+    def more_menu(self, v):
+        return Menu(
+            Button("", icon="dots", variant="ghost-gray", size="sm",
+                   aria_label=f"More for room {v['room']}"),
+            Button("Add More Time", icon="clock-plus",
+                   variant="ghost-gray", full_width=True,
+                   on_click=lambda: self.open_dialog("extend", v["id"])),
+            Button("Move to Another Room", icon="arrows-exchange",
+                   variant="ghost-gray", full_width=True,
+                   on_click=lambda: self.open_dialog("transfer", v["id"])),
+            Button("New Password", icon="key", variant="ghost-gray",
+                   full_width=True,
+                   on_click=lambda: self.open_dialog("rotate", v["id"]),
+                   visible=v["wifi_on"]),
+            Button("Turn WiFi Back On", icon="wifi", variant="ghost-gray",
+                   full_width=True,
+                   on_click=lambda: self.open_dialog("rotate", v["id"]),
+                   visible=not v["wifi_on"]),
+            Button("Kids' Protection", icon="mood-kid",
+                   variant="ghost-gray", full_width=True,
+                   on_click=lambda: self.open_dialog("protect", v["id"]),
+                   visible=v["wifi_on"]),
+            Divider(),
+            Button("Turn Off WiFi", icon="wifi-off", variant="ghost-gray",
+                   error=True, full_width=True,
+                   on_click=lambda: self.open_dialog("revoke_wifi", v["id"]),
+                   visible=v["wifi_on"]),
+            Button("Check Out", icon="logout", variant="ghost-gray",
+                   full_width=True,
+                   on_click=lambda: self.open_dialog("check_out", v["id"])),
+            placement="bottom",
+        )
 
     def go_button(self, label, pending):
         if self.busy:
@@ -887,33 +975,58 @@ class RoomsPage(App):
     def dialog_body(self):
         if self.dialog == "check_in":
             return Column(
+                Input(TextInput(value=self.guest_name,
+                                on_change=self.set_guest,
+                                on_submit=self.submit_check_in,
+                                placeholder="Guest's full name",
+                                autofocus=True),
+                      label="Guest name",
+                      hint="Press Enter to check in with the choices "
+                           "below."),
                 Select(options=self.vacant_options, value=self.checkin_room,
                        on_change=self.set_check_in_room, label="Room",
                        search=True),
-                Input(TextInput(value=self.guest_name,
-                                on_change=self.set_guest,
-                                placeholder="Guest's full name",
-                                autofocus=True),
-                      label="Guest name"),
-                Select(options=self.stay_options, value=self.hours,
-                       on_change=self.set_hours,
-                       label="How long is the stay?"),
-                Select(options=self.type_options, value=self.room_type,
-                       on_change=self.set_room_type, label="Room type",
-                       hint="Sets how fast the guest's internet is and how "
-                            "many devices they can use."),
-                Checkbox(checked=self.for_child, on_change=self.set_for_child,
-                         label="This WiFi is for a child"),
+                Column(
+                    Text("How long is the stay?", weight="medium"),
+                    Wrap(*[Pill(o["label"],
+                                selected=self.stay_pick == o["value"],
+                                on_click=lambda: self.set_stay_pick(
+                                    o["value"]))
+                           for o in self.quick_stays],
+                         spacing=8, run_spacing=8),
+                    Select(options=self.stay_options, value=self.hours,
+                           on_change=self.set_hours,
+                           visible=self.stay_pick == "other"),
+                    gap=8,
+                ),
+                Switch(checked=self.for_child, on_change=self.set_for_child,
+                       label="This WiFi is for a child",
+                       description="Blocks sites that are not right for "
+                                   "children."),
                 Select(options=self.protect_options, value=self.child_profile,
                        on_change=self.set_child_profile,
                        label="Kids' protection",
-                       hint="Blocks sites that are not right for children. "
-                            "Change the lists on the Kids & Controls page.",
+                       hint="Change the lists on the Kids & Controls page.",
                        visible=self.for_child),
-                Text("Hi-Fi makes a password and turns the WiFi on when you "
-                     "press Give WiFi.", variant="muted"),
+                Accordion(
+                    AccordionItem(
+                        f"Room type: {self.room_type or 'not set'}",
+                        Select(options=self.type_options,
+                               value=self.room_type,
+                               on_change=self.set_room_type,
+                               hint="Sets how fast the guest's internet is "
+                                    "and how many devices they can use. "
+                                    "The room's own type is already "
+                                    "chosen."),
+                        icon="category",
+                    ),
+                    separators=False,
+                ),
+                Text("Hi-Fi makes a password and turns the WiFi on. The "
+                     "guest's WiFi card opens next, ready to show or print.",
+                     variant="muted"),
                 Row(Spacer(), self.cancel_button(),
-                    self.go_button("Give WiFi", "check_in"), gap=8),
+                    self.go_button("Check In", "check_in"), gap=8),
                 gap=16,
             )
         elif self.dialog == "extend":

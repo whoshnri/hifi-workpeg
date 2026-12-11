@@ -17,6 +17,8 @@ class PageBody(Component):
     left under the top bar (whose height the Scaffold publishes as
     --pg-topbar-height) and main's 8px bottom padding, and scrolls inside.
     Modals and toasts are position:fixed, so this box never clips them.
+
+    The content is inset 24, the page step on the spacing ladder.
     """
 
     def __init__(self, child):
@@ -24,7 +26,7 @@ class PageBody(Component):
 
     def build(self):
         return Container(
-            Padding(self.child, all=16),
+            Padding(self.child, all=24),
             style={
                 "height": "calc(100vh - var(--pg-topbar-height, 56px) - 8px)",
                 "overflowY": "auto",
@@ -33,16 +35,37 @@ class PageBody(Component):
         )
 
 
-class PageHeader(Component):
-    """A page's title, one line under it, and its single action."""
+class IconTile(Component):
+    """An icon on a soft brand-coloured square: the mark at the start of a
+    page title, a step or a stat, so every page reads as one product."""
 
-    def __init__(self, title, subtitle, action):
+    def __init__(self, icon):
+        self.icon = icon
+
+    def build(self):
+        return Container(
+            Icon(self.icon, size=20, color="var(--color-brand-primary)"),
+            padding=8,
+            style={"background": "var(--color-brand-primary-subtle)",
+                   "borderRadius": "var(--radius)",
+                   "lineHeight": "0"},
+        )
+
+
+class PageHeader(Component):
+    """A page's mark, title, one line under it, and its actions. The title
+    sits in Expanded, so on a phone it wraps instead of pushing the actions
+    off the screen."""
+
+    def __init__(self, icon, title, subtitle, action):
+        self.icon = icon
         self.title = title
         self.subtitle = subtitle
         self.action = action
 
     def build(self):
         return Row(
+            IconTile(self.icon),
             Expanded(
                 Column(
                     Text(self.title, variant="heading"),
@@ -56,28 +79,34 @@ class PageHeader(Component):
 
 
 class StatCard(Component):
-    """One KPI: an icon, a label, the number, and a line of context."""
+    """One KPI: its label, the number, a line of context, and an optional
+    way on (a small link button, or Text("") for none). Labels are in
+    sentence case; the number is the biggest thing on the card."""
 
-    def __init__(self, icon, label, value, detail):
+    def __init__(self, icon, label, value, detail, action):
         self.icon = icon
         self.label = label
         self.value = value
         self.detail = detail
+        self.action = action
 
     def build(self):
         return Container(
-            Row(
-                Icon(self.icon, size=20, color="var(--color-icon-secondary)"),
-                Column(
-                    Text(self.label, variant="caption"),
-                    Text(self.value, variant="heading"),
-                    Text(self.detail, variant="muted"),
-                    gap=4,
+            Column(
+                Row(
+                    Expanded(Text(self.label, variant="muted",
+                                  weight="medium")),
+                    Icon(self.icon, size=20,
+                         color="var(--color-icon-tertiary)"),
+                    gap=8, align="center",
                 ),
+                Text(self.value, variant="heading"),
+                Text(self.detail, variant="caption"),
+                self.action,
                 gap=8, align="start",
             ),
             variant="card", padding=16,
-            style={"minWidth": "180px", "flex": "1"},
+            style={"minWidth": "200px", "flex": "1"},
         )
 
 
@@ -170,12 +199,7 @@ class StepIntro(Component):
 
     def build(self):
         return Row(
-            Container(
-                Icon(self.icon, size=20, color="var(--color-brand-primary)"),
-                padding=8,
-                style={"background": "var(--color-brand-primary-subtle)",
-                       "borderRadius": "var(--radius)"},
-            ),
+            IconTile(self.icon),
             Expanded(Column(
                 Text(self.title, weight="semibold"),
                 Text(self.detail, variant="muted"),
@@ -231,14 +255,21 @@ class EmptyState(Component):
     def build(self):
         return Container(
             Column(
-                Icon(self.icon, size=24,
-                     color="var(--color-icon-tertiary)"),
+                Container(
+                    Icon(self.icon, size=24,
+                         color="var(--color-icon-secondary)"),
+                    padding=16,
+                    style={"background": "var(--color-surface-sunken)",
+                           "borderRadius": "var(--radius-lg)",
+                           "lineHeight": "0"},
+                ),
                 Text(self.title, weight="semibold"),
-                Text(self.detail, variant="muted"),
+                Text(self.detail, variant="muted",
+                     style={"textAlign": "center"}),
                 self.action,
                 gap=8, align="center",
             ),
-            variant="card", padding=16,
+            variant="card", padding=40,
         )
 
 
@@ -255,13 +286,19 @@ class ErrorState(Component):
     def build(self):
         return Container(
             Column(
-                Icon("cloud-off", size=24,
-                     color="var(--color-icon-tertiary)"),
-                Text("Nothing to show yet", weight="semibold"),
+                Container(
+                    Icon("cloud-off", size=24,
+                         color="var(--color-icon-secondary)"),
+                    padding=16,
+                    style={"background": "var(--color-surface-sunken)",
+                           "borderRadius": "var(--radius-lg)",
+                           "lineHeight": "0"},
+                ),
+                Text("Couldn't load this just now", weight="semibold"),
                 self.action,
                 gap=8, align="center",
             ),
-            variant="card", padding=16,
+            variant="card", padding=40,
         )
 
 

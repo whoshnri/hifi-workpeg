@@ -1766,7 +1766,7 @@ class SetupPage(App):
     def settings(self):
         return Column(
             PageHeader(
-                "Settings",
+                "settings", "Settings",
                 "Change your router, rooms and how WiFi works. Each part "
                 "saves on its own.",
                 Button("Dashboard", icon="layout-dashboard",
@@ -2676,19 +2676,21 @@ class SetupPage(App):
                 variant="card", padding=16,
             ),
             Wrap(
-                StatCard("router", "ROUTER", self.host,
-                         self.router_name or f"port {self.port}"),
-                StatCard("category", "ROOM TYPES",
+                StatCard("router", "Router", self.host,
+                         self.router_name or f"port {self.port}", Text("")),
+                StatCard("category", "Room types",
                          f"{len(self.type_options)}",
-                         ", ".join([t["label"] for t in self.type_options])),
-                StatCard("door", "ROOMS", f"{len(self.room_view)}",
+                         ", ".join([t["label"] for t in self.type_options]),
+                         Text("")),
+                StatCard("door", "Rooms", f"{len(self.room_view)}",
                          f"floors {self.floors_text}"
-                         if self.floors_text != "" else "no floors set"),
-                StatCard("adjustments-horizontal", "PREFERENCES",
+                         if self.floors_text != "" else "no floors set",
+                         Text("")),
+                StatCard("adjustments-horizontal", "Preferences",
                          f"{self.hours}h stays",
                          f"{self.pw_length}-character passwords · "
                          f"WiFi {'off' if self.auto_revoke else 'kept on'} "
-                         f"at checkout"),
+                         f"at checkout", Text("")),
                 spacing=16, run_spacing=16,
             ),
             Row(Spacer(),

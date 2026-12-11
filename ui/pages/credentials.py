@@ -185,14 +185,18 @@ class CredentialsPage(App):
                     "a moment.")
         return "Something went wrong. Please try again."
 
+    def go_rooms(self):
+        navigate(biz_url("/rooms"))
+
     def build(self):
         return PageBody(
             Column(
                 PageHeader(
-                    "WiFi History",
+                    "key", "WiFi History",
                     "Every WiFi login Hi-Fi has given out, newest first.",
-                    Link("Go to Rooms", href=biz_url("/rooms"), icon="bed",
-                         visible=not self.needs_setup),
+                    Button("Rooms", icon="bed", variant="outline-gray",
+                           on_click=self.go_rooms,
+                           visible=not self.needs_setup),
                 ),
                 self.body(),
                 gap=16,
@@ -241,7 +245,8 @@ class CredentialsPage(App):
                     TableCell(CredentialBadge(v["status"])),
                 ) for v in self.shown],
                 toolbar=Row(
-                    Input(TextInput(value=self.query,
+                    Input(Icon("search"),
+                          TextInput(value=self.query,
                                     on_change=self.set_query,
                                     placeholder="Find a room, guest or "
                                                 "username"),
