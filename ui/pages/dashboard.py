@@ -431,6 +431,21 @@ class DashboardPage(App):
             toast(answer.get("message", "") or "Done.", kind="info")
         self.powering = False
 
+    def go_check_in(self):
+        navigate(biz_url("/rooms?checkin=1"))
+
+    def go_overdue(self):
+        navigate(biz_url("/rooms?show=overdue"))
+
+    def go_guests(self):
+        navigate(biz_url("/rooms?show=occupied"))
+
+    def go_empty(self):
+        navigate(biz_url("/rooms?show=vacant"))
+
+    def go_audit(self):
+        navigate(biz_url("/audit"))
+
     def go_rooms(self):
         navigate(biz_url("/rooms"))
 
@@ -495,11 +510,18 @@ class DashboardPage(App):
         return PageBody(
             Column(
                 PageHeader(
-                    "Dashboard",
+                    "layout-dashboard", "Dashboard",
                     "Your hotel's WiFi right now.",
-                    Button("Rooms", icon="bed", variant="outline-gray",
-                           on_click=self.go_rooms,
-                           visible=not self.needs_setup),
+                    Row(
+                        Button("Rooms", icon="bed", variant="outline-gray",
+                               on_click=self.go_rooms,
+                               visible=not self.needs_setup),
+                        Button("Check In Guest", icon="user-plus",
+                               on_click=self.go_check_in,
+                               visible=not self.needs_setup
+                               and self.configured and self.n_vacant > 0),
+                        gap=8, align="center",
+                    ),
                 ),
                 self.body(),
                 gap=16,
@@ -541,9 +563,9 @@ class DashboardPage(App):
                             Text(self.overdue_text, variant="muted"),
                             gap=4,
                         )),
-                        Button("See Rooms", variant="outline-gray",
-                               icon="arrow-right",
-                               on_click=self.go_rooms),
+                        Button("Review Overdue", variant="outline-gray",
+                               icon="arrow-right", icon_position="right",
+                               on_click=self.go_overdue),
                         gap=16, align="center",
                     ),
                     variant="card", padding=16,
@@ -566,8 +588,8 @@ class DashboardPage(App):
                             gap=4,
                         )),
                         Button("See Rooms", variant="outline-gray",
-                               icon="arrow-right",
-                               on_click=self.go_rooms),
+                               icon="arrow-right", icon_position="right",
+                               on_click=self.go_guests),
                         gap=16, align="center",
                     ),
                     variant="card", padding=16,
@@ -576,15 +598,29 @@ class DashboardPage(App):
                     visible=self.ghost_count > 0,
                 ),
                 Wrap(
-                    StatCard("bed", "GUESTS", f"{self.n_occupied}",
-                             f"in {self.n_occupied + self.n_vacant} rooms"),
-                    StatCard("door", "EMPTY ROOMS", f"{self.n_vacant}",
-                             "ready for a guest"),
-                    StatCard("wifi", "CONNECTED", f"{self.n_online}",
-                             f"rooms · {self.n_devices} device(s)"),
-                    StatCard("shield-exclamation", "NEEDS ATTENTION",
+                    StatCard("bed", "Guests", f"{self.n_occupied}",
+                             f"in {self.n_occupied + self.n_vacant} rooms",
+                             Button("See guests", variant="link-color",
+                                    size="sm", icon="arrow-right",
+                                    icon_position="right",
+                                    on_click=self.go_guests)),
+                    StatCard("door", "Empty rooms", f"{self.n_vacant}",
+                             "ready for a guest",
+                             Button("Check in", variant="link-color",
+                                    size="sm", icon="arrow-right",
+                                    icon_position="right",
+                                    on_click=self.go_check_in,
+                                    visible=self.n_vacant > 0)),
+                    StatCard("wifi", "Connected", f"{self.n_online}",
+                             f"rooms · {self.n_devices} device(s)",
+                             Text("")),
+                    StatCard("shield-exclamation", "Needs attention",
                              f"{self.n_alerts}",
-                             f"{self.n_critical} urgent"),
+                             f"{self.n_critical} urgent",
+                             Button("Security Check", variant="link-color",
+                                    size="sm", icon="arrow-right",
+                                    icon_position="right",
+                                    on_click=self.go_audit)),
                     spacing=16, run_spacing=16,
                 ),
                 Wrap(

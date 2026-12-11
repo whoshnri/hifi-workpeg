@@ -77,8 +77,11 @@ class Main(Router):
     # page_title feeds the Scaffold's top bar; business is the business's
     # name, which the Scaffold writes. Never a table uuid: those are per page.
     store = Store(business="", page_title="")
-    # 4px corners everywhere: clean and professional for a front desk.
-    theme = Theme(primary="#0e7490", primary_fg="#ffffff", radius="4px")
+    # 8px corners and quicker hover and focus changes: softer and more
+    # current than the old 4px, still calm for a front desk. The teal is
+    # Hi-Fi's brand and passes contrast with white in both schemes.
+    theme = Theme(primary="#0e7490", primary_fg="#ffffff", radius="8px",
+                  transition="150ms ease")
     routes = [
         Route("/", Landing),
         Shell(HiFiShell, "/b/[business_id]", [

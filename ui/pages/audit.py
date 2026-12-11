@@ -501,7 +501,7 @@ class AuditPage(App):
         return PageBody(
             Column(
                 PageHeader(
-                    "Security Check",
+                    "shield-lock", "Security Check",
                     "Hi-Fi compares the router with your rooms to find WiFi "
                     "that should not be on.",
                     Wrap(
@@ -577,16 +577,18 @@ class AuditPage(App):
         else:
             return Column(
                 Wrap(
-                    StatCard("clock-x", "EXPIRED PASSWORDS",
-                             f"{self.n_expired}", "ran out but still work"),
-                    StatCard("device-unknown", "UNKNOWN DEVICES",
-                             f"{self.n_unknown}", "online, not a guest"),
-                    StatCard("key", "WIFI WITH NO GUEST", f"{self.n_orphan}",
-                             "on, but nobody is staying"),
-                    StatCard("shield-exclamation", "ALL PROBLEMS",
+                    StatCard("clock-x", "Expired passwords",
+                             f"{self.n_expired}", "ran out but still work",
+                             Text("")),
+                    StatCard("device-unknown", "Unknown devices",
+                             f"{self.n_unknown}", "online, not a guest",
+                             Text("")),
+                    StatCard("key", "WiFi with no guest", f"{self.n_orphan}",
+                             "on, but nobody is staying", Text("")),
+                    StatCard("shield-exclamation", "All problems",
                              f"{len(self.flags)}",
                              f"{self.n_critical} urgent · {self.n_warning} "
-                             f"important · {self.n_info} notes"),
+                             f"important · {self.n_info} notes", Text("")),
                     spacing=16, run_spacing=16,
                 ),
                 self.findings(),

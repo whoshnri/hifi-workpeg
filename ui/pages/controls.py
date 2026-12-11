@@ -404,7 +404,7 @@ class ControlsPage(App):
         return PageBody(
             Column(
                 PageHeader(
-                    "Kids & Controls",
+                    "mood-kid", "Kids & Controls",
                     "Protect children's internet. Each profile is a list of "
                     "sites to block; give it to a guest at check-in or on "
                     "the Rooms page.",
