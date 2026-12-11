@@ -10,7 +10,7 @@ change the image below to match:
     docker run --rm --platform linux/amd64 \
       --user "$(id -u):$(id -g)" -e HOME=/tmp \
       -v "$PWD:/w" -w /w --entrypoint pip \
-      registry.gitlab.com/workpeg/workpeg-sdk/pegfn-base:0.164.0 \
+      registry.gitlab.com/workpeg/workpeg-sdk/pegfn-base:0.176.0 \
       wheel --no-cache-dir --wheel-dir wheels -r requirements.txt
 
 Inside that image pip picks the wheels it can install, with every package

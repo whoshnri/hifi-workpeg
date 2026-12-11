@@ -1,6 +1,6 @@
 {
   "namespace": "hi-fi",
-  "sdk": "0.164.0",
+  "sdk": "0.176.0",
   "summary": "Guest WiFi experience automation for hotels: per-room hotspot credentials on a MikroTik router, issued at check-in and revoked at check-out.",
   "setup": {
     "description": "Hi-Fi's onboarding (the page's /setup wizard) writes these to the hifi-config table, which the function reads on every call. Room types and rooms are set up in the same wizard. Not read by the platform today.",
