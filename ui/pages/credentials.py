@@ -1,7 +1,9 @@
-"""Credential history: every WiFi password Hi-Fi has issued, newest first.
+"""Credential history: every WiFi login Hi-Fi has issued, newest first.
 
 Read a page of 100 at a time with limit/offset; the search box narrows the
-page that is loaded.
+page that is loaded. Passwords are not kept here (1.0.2): a room's current
+password is on its row, shown on Rooms and its WiFi card, and the history
+keeps who had which login and when.
 """
 from workpeg import *
 
@@ -25,7 +27,6 @@ class CredentialsPage(App):
     error = State("")
     needs_setup = State(False)
     query = State("")
-    reveal = State(False)
 
     async def on_mount(self):
         set_title("Hi-Fi · WiFi History")
@@ -33,6 +34,19 @@ class CredentialsPage(App):
         await self.settle()           # first draw done; see settle()
         store.page_title = "WiFi History"
         await self.load()
+
+    def pick(self, tables):
+        """Hi-Fi's table among those with its label: the first one made.
+        Anyone can make a table with the same label, so the newest is
+        never trusted (the function picks the same one)."""
+        best = ""
+        made = ""
+        for x in tables:
+            at = x.get("created_at", "") or ""
+            if best == "" or (at != "" and (made == "" or at < made)):
+                best = x["uuid"]
+                made = at
+        return best
 
     async def settle(self):
         """Wait one tick. A state change while the page's first draw is
@@ -49,8 +63,7 @@ class CredentialsPage(App):
     async def load(self):
         try:
             if self.creds_t == "":
-                t = await workpeg.get_tables(CREDS_NS)
-                self.creds_t = t[0]["uuid"] if len(t) > 0 else ""
+                self.creds_t = self.pick(await workpeg.get_tables(CREDS_NS))
                 self.needs_setup = self.creds_t == ""
             if self.creds_t != "":
                 rows = await workpeg.get_rows(self.creds_t, limit=PAGE,
@@ -90,7 +103,6 @@ class CredentialsPage(App):
             "room": r["data"].get("room_number", ""),
             "guest": r["data"].get("guest_name", "") or "—",
             "username": r["data"].get("username", ""),
-            "password": r["data"].get("password", ""),
             "created": self.when(r["data"].get("created_at", "")),
             "expires": self.when(r["data"].get("expires_at", "")),
             "status": self.status_of(r["data"], now),
@@ -108,8 +120,6 @@ class CredentialsPage(App):
         self.query = value
         self.refilter()
 
-    def set_reveal(self, value):
-        self.reveal = value
 
     async def prev_page(self):
         if self.offset == 0:
@@ -180,10 +190,9 @@ class CredentialsPage(App):
             Column(
                 PageHeader(
                     "WiFi History",
-                    "Every WiFi password Hi-Fi has given out, newest first.",
-                    Switch(checked=self.reveal, on_change=self.set_reveal,
-                           label="Show passwords",
-                           visible=not self.needs_setup),
+                    "Every WiFi login Hi-Fi has given out, newest first.",
+                    Link("Go to Rooms", href=biz_url("/rooms"), icon="bed",
+                         visible=not self.needs_setup),
                 ),
                 self.body(),
                 gap=16,
@@ -218,7 +227,6 @@ class CredentialsPage(App):
                     TableCell(title="Room"),
                     TableCell(title="Guest"),
                     TableCell(title="Username"),
-                    TableCell(title="Password"),
                     TableCell(title="Given"),
                     TableCell(title="Works until"),
                     TableCell(title="Status"),
@@ -228,10 +236,6 @@ class CredentialsPage(App):
                     TableCell(Text(v["guest"], weight="medium")),
                     TableCell(Text(v["username"], style={
                         "fontFamily": "ui-monospace, monospace"})),
-                    TableCell(Text(v["password"] if self.reveal
-                                   else "••••••••", style={
-                                       "fontFamily":
-                                       "ui-monospace, monospace"})),
                     TableCell(title=v["created"], nowrap=True),
                     TableCell(title=v["expires"], nowrap=True),
                     TableCell(CredentialBadge(v["status"])),

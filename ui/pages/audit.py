@@ -29,8 +29,7 @@ class AuditPage(App):
     running = State(False)
     revoking = State(False)
     confirming = State(False)
-    working = State(False)         # a fix or demo seeding is running
-    confirm_seed = State(False)
+    working = State(False)         # a fix is running
     n_fixable = State(0)
     raw_flags = State([])          # the last sync's findings, as sent
     status_ok = State(False)       # that sync reached the router
@@ -59,6 +58,19 @@ class AuditPage(App):
         store.page_title = "Security Check"
         await self.load()
 
+    def pick(self, tables):
+        """Hi-Fi's table among those with its label: the first one made.
+        Anyone can make a table with the same label, so the newest is
+        never trusted (the function picks the same one)."""
+        best = ""
+        made = ""
+        for x in tables:
+            at = x.get("created_at", "") or ""
+            if best == "" or (at != "" and (made == "" or at < made)):
+                best = x["uuid"]
+                made = at
+        return best
+
     async def settle(self):
         """Wait one tick. A state change while the page's first draw is
         still running re-renders the shell, which clears the outlet, and the
@@ -75,8 +87,7 @@ class AuditPage(App):
     async def load(self):
         try:
             if self.router_t == "":
-                t = await workpeg.get_tables(ROUTER_NS)
-                self.router_t = t[0]["uuid"] if len(t) > 0 else ""
+                self.router_t = self.pick(await workpeg.get_tables(ROUTER_NS))
                 self.needs_setup = self.router_t == ""
             if self.router_t != "":
                 rows = await workpeg.get_rows(self.router_t, limit=1)
@@ -110,7 +121,7 @@ class AuditPage(App):
         if self.issues_t == "":
             t = await workpeg.get_tables(ISSUES_NS)
             if len(t) > 0:
-                self.issues_t = t[0]["uuid"]
+                self.issues_t = self.pick(t)
             else:
                 cols = ["issue_key", "type", "severity", "room_number",
                         "login", "detail", "status", "first_seen",
@@ -222,8 +233,7 @@ class AuditPage(App):
         first audit after an update creates it; until then the findings
         come from the status row (apply)."""
         if self.issues_t == "":
-            t = await workpeg.get_tables(ISSUES_NS)
-            self.issues_t = t[0]["uuid"] if len(t) > 0 else ""
+            self.issues_t = self.pick(await workpeg.get_tables(ISSUES_NS))
         if self.issues_t == "":
             return
         rows = await workpeg.get_rows(self.issues_t, limit=300)
@@ -369,7 +379,7 @@ class AuditPage(App):
         self.running = False
 
     async def act(self, pendings, fixed_keys):
-        """Fixes or demo seeding (one command each, in order), then a fresh
+        """Fixes (one command each, in order), then a fresh
         audit and the history written from it: the issues this page asked to
         fix are resolved as fixed by Hi-Fi. A refusal is toasted."""
         if self.working or self.status_id == 0:
@@ -417,16 +427,6 @@ class AuditPage(App):
                 and (f.get("room", "") == target
                      or f.get("user", "") == target)]
         await self.act([f"fix:{kind}:{target}"], keys)
-
-    def ask_seed(self):
-        self.confirm_seed = True
-
-    def cancel_seed(self):
-        self.confirm_seed = False
-
-    async def seed(self):
-        self.confirm_seed = False
-        await self.act(["seed_demo", "seed_demo_overdue"], [])
 
     def ask_revoke(self):
         self.confirming = True
@@ -505,10 +505,6 @@ class AuditPage(App):
                     "Hi-Fi compares the router with your rooms to find WiFi "
                     "that should not be on.",
                     Wrap(
-                        Button("Add Practice Problems", icon="flask",
-                               variant="ghost-gray",
-                               on_click=self.ask_seed,
-                               visible=not self.needs_setup),
                         Button("Turn Off Expired", icon="key-off",
                                variant="outline-gray",
                                on_click=self.ask_revoke,
@@ -535,27 +531,6 @@ class AuditPage(App):
                     ),
                     open=self.confirming, on_close=self.cancel_revoke,
                     title="Turn off expired passwords?",
-                ),
-                Modal(
-                    Column(
-                        Text("This adds a few practice problems, so you can "
-                             "try fixing them: WiFi with no guest, an old "
-                             "and an expired password, WiFi left on in an "
-                             "empty room, and a guest past checkout. They "
-                             "are real changes on your router, all named "
-                             "demo, and fixing them removes them."),
-                        Text("Use it on a test router, not a live hotel.",
-                             variant="muted"),
-                        Row(Spacer(),
-                            Button("Cancel", variant="outline-gray",
-                                   on_click=self.cancel_seed),
-                            Button("Add Practice Problems", icon="flask",
-                                   on_click=self.seed),
-                            gap=8),
-                        gap=16,
-                    ),
-                    open=self.confirm_seed, on_close=self.cancel_seed,
-                    title="Add practice problems?",
                 ),
                 gap=16,
             ),
@@ -656,8 +631,7 @@ class AuditPage(App):
                 "shield-check", "All clear",
                 f"No problems found. Last checked "
                 f"{clock.format(self.checked_ms, 'relative')}.",
-                Button("Add Practice Problems", icon="flask",
-                       variant="outline-gray", on_click=self.ask_seed),
+                Text("", variant="caption"),
             )
         elif len(self.shown) == 0:
             return EmptyState(

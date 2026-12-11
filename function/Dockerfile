@@ -1,7 +1,7 @@
 # Built on the Workpeg function base: Python 3.12, this SDK at one exact
 # version, a non-root user (appuser, 10001), WORKDIR /app and the runtime's
 # ENTRYPOINT. `workpeg project create` wrote the version of the SDK it ran as.
-FROM registry.gitlab.com/workpeg/workpeg-sdk/pegfn-base:0.164.0
+FROM registry.gitlab.com/workpeg/workpeg-sdk/pegfn-base:0.176.0
 
 # Workpeg builds this image with no network, so nothing here may download.
 # Extra packages come from wheels/, filled before you build or submit by

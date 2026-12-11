@@ -1,9 +1,9 @@
 {
   "namespace": "hi-fi",
-  "sdk": "0.164.0",
+  "sdk": "0.176.0",
   "summary": "Guest WiFi experience automation for hotels: per-room hotspot credentials on a MikroTik router, issued at check-in and revoked at check-out.",
   "setup": {
-    "description": "Hi-Fi's onboarding (the page's /setup wizard) writes these to the hifi-config table, which the function reads on every call. Room types and rooms are set up in the same wizard. Not read by the platform today.",
+    "description": "Hi-Fi's onboarding (the page's /setup wizard) writes these to the hifi-config table, which the function reads on every call. Room types and rooms are set up in the same wizard. Not read by the platform today. The router password is sealed with Workpeg Vault by the function; the table shows only that one is set.",
     "fields": [
       {
         "id": "router_host",
@@ -25,7 +25,7 @@
       },
       {
         "id": "router_password",
-        "label": "Router password",
+        "label": "Router password (sealed with Workpeg Vault, never stored in words)",
         "type": "password",
         "required": true
       },
@@ -222,7 +222,7 @@
     {
       "name": "upsert_room",
       "title": "Add or update a room",
-      "description": "Adds a room, or changes an existing room's floor or room type. A guest staying in the room is never touched.",
+      "description": "Adds a room, or changes an existing room's floor or room type. A guest staying in the room is never touched. Managers only (the owner, an admin, or staff the owner lets change Hi-Fi's settings).",
       "risk": "write",
       "via": {
         "table": "guest_rooms",
@@ -253,7 +253,7 @@
     {
       "name": "add_room_range",
       "title": "Add a range of rooms",
-      "description": "Adds numbered rooms in one go, like 101 to 110, all of one room type. Rooms already listed are skipped.",
+      "description": "Adds numbered rooms in one go, like 101 to 110, all of one room type. Rooms already listed are skipped. Managers only (the owner, an admin, or staff the owner lets change Hi-Fi's settings).",
       "risk": "write",
       "via": {
         "table": "guest_rooms",
@@ -294,7 +294,7 @@
     {
       "name": "upsert_room_type",
       "title": "Add or update a room type",
-      "description": "Adds a room type, or changes an existing one's WiFi speed or device limit, and brings the router's profile for it in line.",
+      "description": "Adds a room type, or changes an existing one's WiFi speed or device limit, and brings the router's profile for it in line. Managers only (the owner, an admin, or staff the owner lets change Hi-Fi's settings).",
       "risk": "external",
       "via": {
         "table": "room_types",
@@ -336,7 +336,7 @@
     {
       "name": "update_settings",
       "title": "Change Hi-Fi's settings",
-      "description": "Changes any of: the router's host, port, username or password, the hotspot server, the guest WiFi network name, default checkout hours, password length and characters, and whether checkout revokes WiFi. Only the fields given change; a router change is tested at once.",
+      "description": "Changes any of: the hotspot server, the guest WiFi network name, default checkout hours, password length and characters, and whether checkout revokes WiFi. Only the fields given change. The router's address and password are changed only in Hi-Fi's Settings page, by the owner or an admin. Managers only.",
       "risk": "external",
       "via": {
         "table": "config",
@@ -346,20 +346,6 @@
       "parameters": {
         "type": "object",
         "properties": {
-          "router_host": {
-            "type": "string",
-            "description": "Router IP or hostname"
-          },
-          "router_port": {
-            "type": "integer",
-            "description": "Router REST API port, usually 443"
-          },
-          "router_username": {
-            "type": "string"
-          },
-          "router_password": {
-            "type": "string"
-          },
           "hotspot_server": {
             "type": "string",
             "description": "Hotspot server name, or \"all\""
@@ -397,7 +383,7 @@
     {
       "name": "setup_protection_profiles",
       "title": "Set up kids' protection profiles",
-      "description": "Creates the starter protection profiles (Unrestricted, Child Safe, Teen Safe) in Hi-Fi and puts their site blocks on the router. Safe to run again: existing profiles are kept.",
+      "description": "Creates the starter protection profiles (Unrestricted, Child Safe, Teen Safe) in Hi-Fi and puts their site blocks on the router. Safe to run again: existing profiles are kept. Managers only (the owner, an admin, or staff the owner lets change Hi-Fi's settings).",
       "risk": "external",
       "via": {
         "table": "protection_profiles",
@@ -412,7 +398,7 @@
     {
       "name": "update_protection_profile",
       "title": "Change a protection profile",
-      "description": "Changes or creates a protection profile: the sites it blocks, its description, and whether new check-ins get it by default. The router's blocks are updated at once.",
+      "description": "Changes or creates a protection profile: the sites it blocks, its description, and whether new check-ins get it by default. The router's blocks are updated at once. Managers only (the owner, an admin, or staff the owner lets change Hi-Fi's settings).",
       "risk": "external",
       "via": {
         "table": "protection_profiles",
@@ -611,7 +597,7 @@
     {
       "name": "set_hotspot_power",
       "title": "Turn guest WiFi on or off",
-      "description": "Pauses or resumes the hotel's guest WiFi for every guest at once by switching the router's hotspot server off or on, or reports whether it is on. While paused, no guest can connect.",
+      "description": "Pauses or resumes the hotel's guest WiFi for every guest at once by switching the router's hotspot server off or on, or reports whether it is on. While paused, no guest can connect. Turning it on or off is for managers only.",
       "risk": "external",
       "via": {
         "table": "router_status",
@@ -654,7 +640,7 @@
     {
       "name": "fix_audit_issues",
       "title": "Fix security audit issues",
-      "description": "Fixes what the security audit found: removes expired, orphan and disabled logins, clears WiFi left on vacant rooms, disconnects unknown sessions and devices over the limit, and refreshes stale passwords. Overdue guests are only checked out when that room is named.",
+      "description": "Fixes what the security audit found: removes expired, orphan and disabled logins, clears WiFi left on vacant rooms, disconnects unknown sessions and devices over the limit, and refreshes stale passwords. Overdue guests are only checked out when that room is named. Managers only (the owner, an admin, or staff the owner lets change Hi-Fi's settings).",
       "risk": "external",
       "via": {
         "table": "router_status",
@@ -683,21 +669,6 @@
             "description": "Fix only the issues of this room number or router login."
           }
         }
-      }
-    },
-    {
-      "name": "seed_demo_audit_issues",
-      "title": "Plant demo audit issues",
-      "description": "For trying the security audit on a test router: creates one real instance of each issue that needs no live device (orphan, disabled and expired logins, a stale password, a vacant room with WiFi, an overdue guest), all named demo.",
-      "risk": "external",
-      "via": {
-        "table": "router_status",
-        "phase": "pre_save_hook"
-      },
-      "confirm": "Plant demo audit issues on the router?",
-      "parameters": {
-        "type": "object",
-        "properties": {}
       }
     }
   ],
