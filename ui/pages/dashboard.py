@@ -3,7 +3,11 @@
 Router health, four KPIs, floor occupancy and per-room data use drawn on
 Canvas, guests past checkout, and recent activity. Every 60 s (while the page
 is open; pegs have no cron) it asks the function to sync with the router by
-saving `pending_action = "sync"` on the router_status row.
+saving `pending_action = "sync"` on the router_status row. The function reads
+the router at most once per interval however many pages ask, and writes the
+usage history itself (one snapshot per room every 15 minutes, kept short), so
+an open page writes nothing. "Check now" sends "sync_now", which always
+reads the router.
 
 First run: until onboarding has finished (the hotel's router, room types
 and rooms are in the tables), the dashboard sends the person to /setup. An
@@ -74,6 +78,19 @@ class DashboardPage(App):
         await self.load()
         await self.poll()
 
+    def pick(self, tables):
+        """Hi-Fi's table among those with its label: the first one made.
+        Anyone can make a table with the same label, so the newest is
+        never trusted (the function picks the same one)."""
+        best = ""
+        made = ""
+        for x in tables:
+            at = x.get("created_at", "") or ""
+            if best == "" or (at != "" and (made == "" or at < made)):
+                best = x["uuid"]
+                made = at
+        return best
+
     async def settle(self):
         """Wait one tick. A state change while the page's first draw is
         still running re-renders the shell, which clears the outlet, and the
@@ -92,18 +109,12 @@ class DashboardPage(App):
     # ---- data -----------------------------------------------------------
 
     async def find(self):
-        t = await workpeg.get_tables(ROOMS_NS)
-        self.rooms_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(CREDS_NS)
-        self.creds_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(USAGE_NS)
-        self.usage_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(ROUTER_NS)
-        self.router_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(TYPES_NS)
-        self.types_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(CONFIG_NS)
-        self.config_t = t[0]["uuid"] if len(t) > 0 else ""
+        self.rooms_t = self.pick(await workpeg.get_tables(ROOMS_NS))
+        self.creds_t = self.pick(await workpeg.get_tables(CREDS_NS))
+        self.usage_t = self.pick(await workpeg.get_tables(USAGE_NS))
+        self.router_t = self.pick(await workpeg.get_tables(ROUTER_NS))
+        self.types_t = self.pick(await workpeg.get_tables(TYPES_NS))
+        self.config_t = self.pick(await workpeg.get_tables(CONFIG_NS))
         self.needs_setup = (self.rooms_t == "" or self.creds_t == ""
                             or self.usage_t == "" or self.router_t == ""
                             or self.types_t == "" or self.config_t == "")
@@ -140,7 +151,7 @@ class DashboardPage(App):
 
     async def read_config(self):
         """Whether a router is configured, its address for the health card,
-        and whether onboarding finished. The password stays in the table;
+        and whether onboarding finished. The password is sealed in the table;
         this page never needs it."""
         cfg = await workpeg.get_rows(self.config_t, limit=1)
         d = cfg[0]["data"] if len(cfg) > 0 else {}
@@ -159,19 +170,20 @@ class DashboardPage(App):
         navigate(biz_url("/setup"))
 
     async def poll(self):
+        await self.ask_router("sync")
+
+    async def ask_router(self, command):
         if self.syncing or self.needs_setup or self.status_id == 0 \
                 or not self.configured:
             return
         self.syncing = True
         try:
             saved = await workpeg.update_row(self.router_t, self.status_id, {
-                "data": {"kind": "router", "pending_action": "sync"},
+                "data": {"kind": "router", "pending_action": command},
             })
             self.apply_status(saved["data"])
             self.rows = await workpeg.get_rows(self.rooms_t, limit=500)
             self.derive()
-            if self.router_state == "up":
-                await self.snapshot(saved["data"])
         except Exception as e:
             self.router_state = "no_function"
             if not self.powering:
@@ -179,32 +191,10 @@ class DashboardPage(App):
             self.router_problem(self.friendly(e.message))
         self.syncing = False
 
-    async def snapshot(self, d):
-        """One usage row per occupied room, from the sync just made. The page
-        writes it, not the function, so the function's call stays small:
-        written after the sync answered, with no deadline on it."""
-        devices = json.loads(d.get("devices_json", "") or "{}")
-        now = dates.now("UTC", True)
-        batch = []
-        for number in devices:
-            live = devices[number]
-            batch.append({"data": {
-                "room_number": number, "timestamp": now,
-                "bytes_in": live.get("bytes_in", 0),
-                "bytes_out": live.get("bytes_out", 0),
-                "uptime": live.get("uptime", ""),
-                "is_connected": live.get("devices", 0) > 0,
-            }, "position": clock.now()})
-        if len(batch) > 0:
-            try:
-                await workpeg.add_rows(self.usage_t, batch)
-            except Exception as e:
-                print(f"usage snapshot not written: {e.message}")
-
     async def check_now(self):
         """The button: always say how it went, even if it's the same."""
         self.router_error = ""
-        await self.poll()
+        await self.ask_router("sync_now")
 
     def router_problem(self, message):
         """Errors are toasts. The 60 s poll would repeat one every minute,

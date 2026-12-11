@@ -567,7 +567,7 @@ STARTER_PROTECTION = [
 
 PROTECTION_TABLE = {
     "name": "Hi-Fi protection profiles", "namespace": "hifi-protection",
-    "alias": "protection_profiles", "permission": "760",
+    "alias": "protection_profiles", "permission": "740",
     "columns": [
         {"id": "profile_name", "name": "Profile", "type": "text",
          "position": 1000, "required": True},

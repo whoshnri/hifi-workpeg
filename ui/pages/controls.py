@@ -52,6 +52,19 @@ class ControlsPage(App):
         store.page_title = "Kids & Controls"
         await self.load()
 
+    def pick(self, tables):
+        """Hi-Fi's table among those with its label: the first one made.
+        Anyone can make a table with the same label, so the newest is
+        never trusted (the function picks the same one)."""
+        best = ""
+        made = ""
+        for x in tables:
+            at = x.get("created_at", "") or ""
+            if best == "" or (at != "" and (made == "" or at < made)):
+                best = x["uuid"]
+                made = at
+        return best
+
     async def settle(self):
         """Wait one tick: a state change while the first draw is running
         blanks the page (see DashboardPage.settle)."""
@@ -67,14 +80,11 @@ class ControlsPage(App):
     async def load(self):
         try:
             if self.router_t == "":
-                t = await workpeg.get_tables(ROUTER_NS)
-                self.router_t = t[0]["uuid"] if len(t) > 0 else ""
-                t = await workpeg.get_tables(ROOMS_NS)
-                self.rooms_t = t[0]["uuid"] if len(t) > 0 else ""
+                self.router_t = self.pick(await workpeg.get_tables(ROUTER_NS))
+                self.rooms_t = self.pick(await workpeg.get_tables(ROOMS_NS))
                 self.needs_setup = self.router_t == "" or self.rooms_t == ""
             if self.prot_t == "":
-                t = await workpeg.get_tables(PROTECTION_NS)
-                self.prot_t = t[0]["uuid"] if len(t) > 0 else ""
+                self.prot_t = self.pick(await workpeg.get_tables(PROTECTION_NS))
             self.no_profiles = self.prot_t == ""
             if not self.needs_setup:
                 srows = await workpeg.get_rows(self.router_t, limit=1)

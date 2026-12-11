@@ -31,6 +31,19 @@ locked in the wizard's Router step; Settings can still change it. The wizard:
    finishes without any. Kids & Controls offers it again later.
 6. All set: a summary, then the dashboard.
 
+Who: only the business owner or an admin may run Setup (they become the
+tables' owner) or change how Hi-Fi reaches the router. The tables are made
+with their permissions and hooks from the start: settings, room types and
+protection profiles are written by the owner and the managers the owner
+grants; rooms and the router status row answer to Hi-Fi's hook from their
+first row.
+
+The router password is never saved by this page. "Connect" and "Test
+connection" send it once, in the "set_login" command on the router status
+row; the function pins the router's certificate, makes its own limited
+router user when the login is an admin, and saves the login sealed with the
+business's Vault key. The page only learns whether a password is set.
+
 Everything is stored in tables (hifi-config, hifi-room-types,
 hifi-guest-rooms), written at the end of each step, so leaving halfway
 resumes where it stopped. The rooms step works on a draft: adding,
@@ -56,9 +69,16 @@ LEGACY_NS = "hifi-settings"
 # The peg's own function as a table hook. A dev install runs version 1; see
 # docs/dev-install.md#your-function.
 HOOK = "custom.hi-fi:1"
+# The characters a room password can use, in the order the function's
+# scramble() counts them (chr 33 to 126). The compiled subset has no chr().
+PRINTABLE = ("!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+             "[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~")
+
 
 
 class SetupPage(App):
+    biz = State("")
+    can_setup = State(False)          # the owner or an admin
     rooms_t = State("")
     types_t = State("")
     creds_t = State("")
@@ -162,8 +182,8 @@ class SetupPage(App):
     host = State("")
     port = State("443")
     username = State("")
-    password = State("")
-    saved_password = State("")
+    password = State("")              # typed, sent once, never saved here
+    saved_password = State("")        # "set" when a login is saved, else ""
     server = State("all")
     tested = State(False)
     test_state = State("")
@@ -214,12 +234,27 @@ class SetupPage(App):
     section = State("router")
 
     async def on_mount(self):
+        biz = route.business_id                   # before the first await
         set_title("Hi-Fi · Setup")
         await self.settle()           # first draw done; see settle()
+        self.biz = biz
         store.page_title = "Set up Hi-Fi"
         await self.load()
 
     # ---- reading ------------------------------------------------------------
+
+    def pick(self, tables):
+        """Hi-Fi's table among those with its label: the first one made.
+        Anyone can make a table with the same label, so the newest is
+        never trusted (the function picks the same one)."""
+        best = ""
+        made = ""
+        for x in tables:
+            at = x.get("created_at", "") or ""
+            if best == "" or (at != "" and (made == "" or at < made)):
+                best = x["uuid"]
+                made = at
+        return best
 
     async def settle(self):
         """Wait one tick. A state change while the page's first draw is
@@ -230,18 +265,12 @@ class SetupPage(App):
         return None
 
     async def find(self):
-        t = await workpeg.get_tables(ROOMS_NS)
-        self.rooms_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(TYPES_NS)
-        self.types_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(CREDS_NS)
-        self.creds_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(USAGE_NS)
-        self.usage_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(ROUTER_NS)
-        self.router_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(CONFIG_NS)
-        self.config_t = t[0]["uuid"] if len(t) > 0 else ""
+        self.rooms_t = self.pick(await workpeg.get_tables(ROOMS_NS))
+        self.types_t = self.pick(await workpeg.get_tables(TYPES_NS))
+        self.creds_t = self.pick(await workpeg.get_tables(CREDS_NS))
+        self.usage_t = self.pick(await workpeg.get_tables(USAGE_NS))
+        self.router_t = self.pick(await workpeg.get_tables(ROUTER_NS))
+        self.config_t = self.pick(await workpeg.get_tables(CONFIG_NS))
         self.missing = (self.rooms_t == "" or self.types_t == ""
                         or self.creds_t == "" or self.usage_t == ""
                         or self.router_t == "" or self.config_t == "")
@@ -260,8 +289,20 @@ class SetupPage(App):
         self.old_tables = old
         self.old_text = ", ".join([f"\"{x['name']}\"" for x in old])
 
+    async def who(self):
+        """Setup and the router's login are the owner's or an admin's. The
+        function checks again on every such command; this only decides what
+        the page offers."""
+        try:
+            me = await workpeg.me()
+            role = me.get("role", "") or ""
+            self.can_setup = role == "owner" or role == "admin"
+        except Exception as e:
+            self.can_setup = False
+
     async def load(self):
         try:
+            await self.who()
             await self.find()
             if not self.missing:
                 cfg = await workpeg.get_rows(self.config_t, limit=1)
@@ -298,7 +339,8 @@ class SetupPage(App):
         self.host = d.get("router_host", "") or ""
         self.port = f"{d.get('router_port', 443) or 443}"
         self.username = d.get("router_username", "") or ""
-        self.saved_password = d.get("router_password", "") or ""
+        self.saved_password = ("set" if (d.get("router_password", "") or "")
+                               != "" else "")
         self.server = d.get("hotspot_server", "") or "all"
         self.network = d.get("wifi_network", "") or ""
         self.hours = f"{d.get('default_checkout_hours', 72) or 72}"
@@ -316,13 +358,14 @@ class SetupPage(App):
         hifi-settings: start from it, so nobody types it twice."""
         t = await workpeg.get_tables(LEGACY_NS)
         if len(t) > 0:
-            rows = await workpeg.get_rows(t[0]["uuid"], limit=1)
+            rows = await workpeg.get_rows(self.pick(t), limit=1)
             if len(rows) > 0:
                 d = rows[0]["data"]
                 self.host = d.get("router_host", "") or ""
                 self.port = f"{d.get('router_port', 443) or 443}"
                 self.username = d.get("router_username", "") or ""
-                self.saved_password = d.get("router_password", "") or ""
+                # Its password is not carried over: it was saved in words,
+                # so it is typed once more and saved sealed.
                 self.hours = f"{d.get('default_checkout_hours', 72) or 72}"
 
     async def load_types(self):
@@ -400,10 +443,39 @@ class SetupPage(App):
         self.n_unknown = unknown
         self.n_vacant = vacant
         self.n_upper = len([r for r in self.rooms
-                            if (r["data"].get("wifi_password", "") or "")
-                            != (r["data"].get("wifi_password", "") or "")
+                            if self.plain(r["data"].get("wifi_password", ""))
+                            != self.plain(r["data"].get("wifi_password", ""))
                             .lower()])
         self.floors_text = ", ".join(sorted(floors))
+
+    def plain(self, text):
+        """A room password as the guest types it. The function stores it as
+        "~1", a shift character, then each character moved along PRINTABLE
+        by the shift plus its place; this moves each one back. Not
+        encryption: it keeps passwords out of the table's search."""
+        t = f"{text or ''}"
+        if len(t) < 3 or t[:2] != "~1":
+            return t
+        n = len(PRINTABLE)
+        shift = -1
+        for k in range(n):
+            if shift == -1 and PRINTABLE[k] == t[2]:
+                shift = k
+        if shift == -1:
+            return t
+        out = ""
+        i = 0
+        for ch in t[3:]:
+            at = -1
+            for k in range(n):
+                if at == -1 and PRINTABLE[k] == ch:
+                    at = k
+            if at == -1:
+                out = out + ch
+            else:
+                out = out + PRINTABLE[(at - shift - i + 2 * n) % n]
+            i += 1
+        return out
 
     # ---- creating the tables ------------------------------------------------
 
@@ -412,17 +484,27 @@ class SetupPage(App):
                  "position": 1000 * (i + 1)} for i, n in enumerate(names)]
 
     async def get_started(self):
+        """Make Hi-Fi's tables. The person who presses this owns them, so
+        only the owner or an admin may. Each table is made with its
+        permission and hook in place: settings, room types (and the
+        protection profiles the function makes later) are 740, written by
+        the owner and whoever the owner grants; rooms, history and the
+        router status row are 760, and the rooms and router status tables
+        answer to Hi-Fi's hook from their first row."""
         if self.creating:
+            return
+        if not self.can_setup:
+            toast("Only the business owner or an admin can set up Hi-Fi.",
+                  kind="warning")
             return
         self.creating = True
         try:
             await self.find()
             if self.rooms_t == "":
-                # The hook is attached when onboarding finishes, so adding
-                # rooms never waits on the function.
                 await workpeg.create_table({
                     "name": "Hi-Fi rooms", "namespace": ROOMS_NS,
                     "alias": "guest_rooms", "permission": "760",
+                    "pre_save_hook": HOOK,
                     "columns": [
                         {"id": "room_number", "name": "Room", "type": "text",
                          "position": 1000, "required": True},
@@ -448,12 +530,16 @@ class SetupPage(App):
                          "type": "text", "position": 11000},
                         {"id": "action_arg", "name": "Action detail",
                          "type": "text", "position": 12000},
+                        {"id": "protection", "name": "Kids' protection",
+                         "type": "text", "position": 13000},
+                        {"id": "credential_id", "name": "Credential",
+                         "type": "text", "position": 14000},
                     ],
                 })
             if self.types_t == "":
                 await workpeg.create_table({
                     "name": "Hi-Fi room types", "namespace": TYPES_NS,
-                    "alias": "room_types", "permission": "760",
+                    "alias": "room_types", "permission": "740",
                     "columns": [
                         {"id": "name", "name": "Name", "type": "text",
                          "position": 1000, "required": True},
@@ -495,7 +581,7 @@ class SetupPage(App):
             if self.config_t == "":
                 await workpeg.create_table({
                     "name": "Hi-Fi configuration", "namespace": CONFIG_NS,
-                    "alias": "config", "permission": "760",
+                    "alias": "config", "permission": "740",
                     "columns": self.text_cols([
                         "router_host", "router_username", "router_password",
                         "hotspot_server", "wifi_network",
@@ -519,6 +605,7 @@ class SetupPage(App):
                 made = await workpeg.create_table({
                     "name": "Hi-Fi router status", "namespace": ROUTER_NS,
                     "alias": "router_status", "permission": "760",
+                    "pre_save_hook": HOOK,
                     "columns": self.text_cols([
                         "kind", "pending_action", "identity", "board",
                         "version", "uptime", "devices_json", "flags_json",
@@ -537,13 +624,12 @@ class SetupPage(App):
                          "type": "number", "position": 25000},
                     ],
                 })
-                # The one status row first, then the hook that answers it.
+                # The one status row. The hook lets a row with no command
+                # through as it is.
                 await workpeg.add_row(made["uuid"], {
                     "data": {"kind": "router", "pending_action": ""},
                     "position": 1000,
                 })
-                await workpeg.update_table(made["uuid"],
-                                           {"pre_save_hook": HOOK})
             await self.load()
         except Exception as e:
             await self.find()          # someone may have made it meanwhile
@@ -619,7 +705,7 @@ class SetupPage(App):
 
     def room_data(self, d):
         """Every rooms column: an update replaces data whole."""
-        return {
+        data = {
             "room_number": d.get("room_number", ""),
             "floor": d.get("floor", ""),
             "room_type": d.get("room_type", ""),
@@ -633,14 +719,17 @@ class SetupPage(App):
             "pending_action": "",
             "action_arg": "",
         }
+        if "protection" in d:
+            data["protection"] = d.get("protection", "") or ""
+        if "credential_id" in d:
+            data["credential_id"] = d.get("credential_id", "") or ""
+        return data
 
     def config_data(self, complete):
         return {
             "router_host": self.host.strip(),
             "router_port": self.num(self.port, 1, 65535) or 443,
             "router_username": self.username.strip(),
-            "router_password": self.password if self.password != ""
-            else self.saved_password,
             "hotspot_server": self.server.strip() or "all",
             "wifi_network": self.network.strip(),
             "default_checkout_hours": self.num(self.hours, 1, 720) or 72,
@@ -653,16 +742,69 @@ class SetupPage(App):
         }
 
     async def save_config(self, complete):
+        """Write the settings row. The sealed router login in it is the
+        function's: it is read fresh and kept as it is, and the write is
+        made only if nobody saved the row since that read (If-Match), so
+        this never puts back an older login. A change of address, port or
+        username makes the saved login stop answering until the password
+        is entered again (the function says so)."""
         data = self.config_data(complete)
         if self.config_id == 0:
+            data["router_password"] = ""
             made = await workpeg.add_row(self.config_t,
                                          {"data": data, "position": 1000})
             self.config_id = made["id"]
-        else:
-            await workpeg.update_row(self.config_t, self.config_id,
-                                     {"data": data})
-        self.saved_password = data["router_password"]
+            return
+        url = (f"/v1/businesses/{self.biz}/tables/{self.config_t}/rows/"
+               f"{self.config_id}/")
+        done = False
+        for attempt in range(2):
+            if not done:
+                row = await workpeg.get_row(self.config_t, self.config_id)
+                data["router_password"] = \
+                    row["data"].get("router_password", "") or ""
+                try:
+                    await workpeg.patch_protected(
+                        url, {"data": data},
+                        if_match=row.get("fingerprint", None))
+                    done = True
+                except Exception as e:
+                    # Most often a 409: the function sealed a login
+                    # meanwhile. Read again and retry.
+                    print(f"settings not saved yet: {e.message}")
+        if not done:
+            # The last try; a failure here is the caller's to report (the
+            # compiled subset has no raise).
+            row = await workpeg.get_row(self.config_t, self.config_id)
+            data["router_password"] = \
+                row["data"].get("router_password", "") or ""
+            await workpeg.patch_protected(
+                url, {"data": data}, if_match=row.get("fingerprint", None))
+
+    async def send_login(self):
+        """The password typed in, sent once in the "set_login" command and
+        forgotten here. The function pins the certificate, signs in, makes
+        its own limited router user if this is an admin login, seals the
+        login into the settings row and tests it. Returns the router status
+        row it hands back."""
+        typed = self.password
         self.password = ""
+        saved = await workpeg.update_row(self.router_t, self.status_id, {
+            "data": {"kind": "router", "pending_action": "set_login",
+                     "last_result": typed}})
+        d = saved["data"]
+        if d.get("pending_action", "") != "":
+            # Saved without the hook: never leave the password there.
+            await workpeg.update_row(self.router_t, self.status_id, {
+                "data": {"kind": "router", "pending_action": "",
+                         "last_result": ""}})
+            return {"reachable": False,
+                    "last_error": "Can't reach Hi-Fi right now, so the "
+                                  "password was not saved. Please try again "
+                                  "in a moment."}
+        if d.get("reachable", False):
+            self.saved_password = "set"
+        return d
 
     # ---- 1. router ------------------------------------------------------------
 
@@ -693,6 +835,10 @@ class SetupPage(App):
     async def test_connection(self):
         if self.busy:
             return
+        if not self.can_setup:
+            toast("Only the business owner or an admin can change how Hi-Fi "
+                  "reaches the router.", kind="warning")
+            return
         if self.host.strip() == "" or self.username.strip() == "":
             toast("Please enter the router's address and username.",
                   kind="warning")
@@ -718,10 +864,13 @@ class SetupPage(App):
             self.busy = False
             return
         try:
-            saved = await workpeg.update_row(self.router_t, self.status_id, {
-                "data": {"kind": "router", "pending_action": "test"},
-            })
-            d = saved["data"]
+            if self.password != "":
+                d = await self.send_login()
+            else:
+                saved = await workpeg.update_row(
+                    self.router_t, self.status_id,
+                    {"data": {"kind": "router", "pending_action": "test"}})
+                d = saved["data"]
             if d.get("pending_action", "") != "":
                 self.test_state = "fail"
                 self.test_message = ("Can't reach the router right now. "
@@ -741,11 +890,16 @@ class SetupPage(App):
         except Exception as e:
             # A bare 400 here is the API giving up on the function: in dev
             # it waits 8 s, and the first call after a code change spends
-            # longer than that rebuilding the Docker image.
+            # longer than that rebuilding the Docker image. Hi-Fi's own
+            # refusals (not the owner, certificate unreadable) are sentences.
             self.test_state = "fail"
-            self.test_message = (
-                "Your details are saved, but the router took too long to "
-                "answer. Please press Test Connection again.")
+            said = self.friendly(e.message)
+            if said == "Something went wrong. Please try again." or \
+                    said[:30] == "Can't reach the router right n":
+                said = ("Your details are saved, but the router took too "
+                        "long to answer. Please enter the password and "
+                        "press Test Connection again.")
+            self.test_message = said
         if self.test_state == "fail":
             # Errors are toasts, not a box under the form.
             toast(self.test_message, kind="danger")
@@ -851,6 +1005,10 @@ class SetupPage(App):
     async def rs_continue(self):
         if self.rs_busy or self.rs_step >= len(self.rs_steps):
             return
+        if not self.can_setup:
+            toast("Only the business owner or an admin can set up Hi-Fi.",
+                  kind="warning")
+            return
         key = self.rs_steps[self.rs_step]["key"]
         done = self.rs_steps[self.rs_step]["done"]
         if key == "connect":
@@ -891,11 +1049,21 @@ class SetupPage(App):
                 return
         self.rs_busy = True
         try:
+            go = True
             if key == "connect":
-                # The router's login is saved first: the function reads it
-                # from the config row.
+                # Address, port and username first (the function reads them
+                # from the settings row), then the password, sent once.
                 await self.save_config(False)
-            if key == "ports":
+                if self.password != "":
+                    d = await self.send_login()
+                    if not d.get("reachable", False):
+                        go = False
+                        toast(d.get("last_error", "") or
+                              "Can't reach the router. Check that it is "
+                              "turned on.", kind="danger")
+            if not go:
+                print("router setup: the login didn't work")
+            elif key == "ports":
                 # Choosing is this step; the router was read on arrival.
                 await self.rs_done(done)
             else:
@@ -1227,9 +1395,12 @@ class SetupPage(App):
         doing = ""
         try:
             n = 0
+            refused = ""
             for row_id in self.removed_rooms:
                 doing = "removing a room"
-                await workpeg.delete_row(self.rooms_t, row_id)
+                problem = await self.remove_room(row_id)
+                if problem != "":
+                    refused = problem
                 n += 1
                 self.saving_rooms = f"Removed {n} of " \
                     f"{len(self.removed_rooms)}..."
@@ -1241,20 +1412,20 @@ class SetupPage(App):
                                                  r["data"])})
             fresh = [{"data": r["data"], "position": r["position"]}
                      for r in self.rooms if r["id"] == 0]
-            if self.complete:
-                done = 0
-                for r in fresh:
-                    doing = f"adding room {r['data']['room_number']}"
-                    await workpeg.add_row(self.rooms_t, r)
-                    done += 1
-                    self.saving_rooms = f"Added {done} of {len(fresh)}..."
-            else:
-                for start in range(0, len(fresh), 50):
-                    doing = "adding rooms"
-                    await workpeg.add_rows(self.rooms_t,
-                                           fresh[start:start + 50])
+            # One by one: the rooms table answers to Hi-Fi's hook from its
+            # first row, and a bulk call of many would run past the
+            # request's time budget.
+            done = 0
+            for r in fresh:
+                doing = f"adding room {r['data']['room_number']}"
+                await workpeg.add_row(self.rooms_t, r)
+                done += 1
+                self.saving_rooms = f"Added {done} of {len(fresh)}..."
             self.saving_rooms = ""
             await self.load_rooms()
+            if refused != "":
+                toast(f"Some rooms weren't removed: {refused}",
+                      kind="warning")
             toast(f"{len(self.rooms)} rooms saved", kind="success")
             if not self.complete:
                 self.step = 3
@@ -1265,6 +1436,34 @@ class SetupPage(App):
                   kind="danger")
             await self.load_rooms()
         self.busy = False
+
+    async def remove_room(self, row_id):
+        """Hi-Fi's hook checks first that a manager asked and the room has
+        no guest (and takes its WiFi off the router), then the row goes.
+        "" when it is gone, else why not, in words for the person.
+        A delete answers 204, which the helper may read as JSON: that error
+        means it worked."""
+        url = (f"/v1/businesses/{self.biz}/tables/{self.rooms_t}/rows/"
+               f"{row_id}/")
+        try:
+            row = await workpeg.get_row(self.rooms_t, row_id)
+            d = row["data"]
+            data = self.room_data(d)
+            data["pending_action"] = "remove_room"
+            saved = await workpeg.patch_protected(
+                url, {"data": data}, if_match=row.get("fingerprint", None))
+            if saved["data"].get("pending_action", "") != "":
+                await workpeg.update_row(self.rooms_t, row_id,
+                                         {"data": self.room_data(d)})
+                return "Can't reach Hi-Fi right now. Please try again."
+        except Exception as e:
+            return self.friendly(e.message)
+        try:
+            await workpeg.delete_row(self.rooms_t, row_id)
+        except Exception as e:
+            if "JSON" not in e.message:
+                return self.friendly(e.message)
+        return ""
 
     # ---- 4. preferences -----------------------------------------------------
 
@@ -1337,9 +1536,6 @@ class SetupPage(App):
         self.busy = True
         try:
             await self.save_config(True)
-            # Attach the hook last, so every room above was added without
-            # waiting on the function. Setting the same hook again is fine.
-            await workpeg.update_table(self.rooms_t, {"pre_save_hook": HOOK})
             self.complete = True
             self.just_finished = True
             self.step = 5
@@ -1535,10 +1731,14 @@ class SetupPage(App):
                 Button("Try again", variant="outline-gray", icon="refresh",
                        on_click=self.retry),
             )
+        elif self.missing and not self.can_setup:
+            return self.owner_only("Hi-Fi isn't set up here yet")
         elif self.missing:
             return self.welcome()
         elif self.complete and not self.just_finished:
             return self.settings()
+        elif not self.can_setup:
+            return self.owner_only("Hi-Fi's setup isn't finished yet")
         elif self.rs_status != "ready" or self.rs_celebrate:
             return self.router_setup()
         else:
@@ -1551,6 +1751,15 @@ class SetupPage(App):
                 Step("All set", self.done_step()),
                 value=self.step, on_change=self.go,
             )
+
+    def owner_only(self, title):
+        return EmptyState(
+            "lock", title,
+            "Only the business owner or an admin can set up Hi-Fi and "
+            "connect it to the router. Please ask one of them.",
+            Link("Go to the dashboard", href=biz_url("/"),
+                 icon="layout-dashboard"),
+        )
 
     # ---- settings -------------------------------------------------------------
 
@@ -1611,6 +1820,32 @@ class SetupPage(App):
             return self.prefs_step()
         elif self.section == "kids":
             return self.kids_settings()
+        elif not self.can_setup:
+            return Column(
+                StepIntro("router", "Your router",
+                          "How Hi-Fi reaches your MikroTik router."),
+                Container(
+                    Column(
+                        Row(SizedBox(Text("Router", variant="muted"),
+                                     width=140),
+                            Code(self.host or "—", inline=True), gap=8,
+                            align="center"),
+                        Row(SizedBox(Text("Username", variant="muted"),
+                                     width=140),
+                            Code(self.username or "—", inline=True), gap=8,
+                            align="center"),
+                        Row(SizedBox(Text("Password", variant="muted"),
+                                     width=140),
+                            Text("Saved" if self.saved_password != ""
+                                 else "Not set"), gap=8, align="center"),
+                        Text("Only the business owner or an admin can "
+                             "change these.", variant="muted"),
+                        gap=8, align="start",
+                    ),
+                    variant="card", padding=16,
+                ),
+                gap=16,
+            )
         else:
             return self.router_step()
 
@@ -1733,10 +1968,12 @@ class SetupPage(App):
                     Input(TextInput(value=self.password,
                                     on_change=self.set_password,
                                     type="password",
-                                    placeholder="Saved. Leave blank to "
-                                                "keep it."
+                                    placeholder="A password is saved. Leave "
+                                                "blank to keep it."
                                     if self.saved_password != "" else ""),
-                          label="Admin password"),
+                          label="Admin password",
+                          hint="Used once to make Hi-Fi its own limited "
+                               "router user. It is not saved."),
                     Input(TextInput(value=self.port, on_change=self.set_port,
                                     type="number", placeholder="443"),
                           label="Port", hint="443 unless www-ssl moved"),
@@ -1886,10 +2123,12 @@ class SetupPage(App):
                         Input(TextInput(value=self.password,
                                         on_change=self.set_password,
                                         type="password",
-                                        placeholder="Saved. Leave blank to "
-                                                    "keep it."
+                                        placeholder="A password is saved. "
+                                                    "Leave blank to keep it."
                                         if self.saved_password != "" else ""),
-                              label="Admin password"),
+                              label="Admin password",
+                              hint="Used once to make Hi-Fi its own limited "
+                                   "router user. It is not saved."),
                         spacing=16, run_spacing=16,
                     ),
                     Input(TextInput(value=self.server,

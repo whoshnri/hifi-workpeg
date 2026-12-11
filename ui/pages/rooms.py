@@ -2,10 +2,18 @@
 
 An action saves the room's row through the Tables API with
 `pending_action` set ("check_in", "check_out", "rotate", "revoke_wifi",
-"extend", "transfer"). Hi-Fi's pre-save hook does the router work during that
-save and hands back the new row, with a sentence for the toast in
-`action_arg`. A refusal (room taken, router down, setup unfinished) comes
-back as the save's error and is shown as one.
+"extend", "transfer", "protect", "remove_room"). Hi-Fi's pre-save hook
+decides on the row as it is stored, not on this page's copy, does the router
+work during that save and hands back the new row, with a sentence for the
+toast in `action_arg`. A refusal (room taken, router down, setup unfinished,
+not a manager) comes back as the save's error and is shown as one.
+
+Each command is sent with If-Match set to the row's fingerprint as this page
+read it, so a command made from an old copy (an "Add More Time" on a room
+someone just checked out) is refused instead of undoing the newer change.
+
+Room passwords are stored scrambled (see plain()) so they don't show up in
+search; this page unscrambles them for the front desk.
 """
 from workpeg import *
 
@@ -20,9 +28,14 @@ TYPES_NS = "hifi-room-types"
 CONFIG_NS = "hifi-config"
 PROTECTION_NS = "hifi-protection"
 POLL_MS = 60000
+# The characters a room password can use, in the order the function's
+# scramble() counts them (chr 33 to 126). The compiled subset has no chr().
+PRINTABLE = ("!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+             "[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~")
 
 
 class RoomsPage(App):
+    biz = State("")
     rooms_t = State("")
     router_t = State("")
     types_t = State("")
@@ -70,10 +83,12 @@ class RoomsPage(App):
     protect_choice = State("")
 
     async def on_mount(self):
+        biz = route.business_id                   # before the first await
         set_title("Hi-Fi · Rooms")
         on_table_change(self.changed)
         set_interval(self.poll, POLL_MS)
         await self.settle()           # first draw done; see settle()
+        self.biz = biz
         store.page_title = "Rooms"
         await self.load()
 
@@ -92,17 +107,25 @@ class RoomsPage(App):
 
     # ---- data -----------------------------------------------------------
 
+    def pick(self, tables):
+        """Hi-Fi's table among those with its label: the first one made.
+        Anyone can make a table with the same label, so the newest is
+        never trusted (the function picks the same one)."""
+        best = ""
+        made = ""
+        for x in tables:
+            at = x.get("created_at", "") or ""
+            if best == "" or (at != "" and (made == "" or at < made)):
+                best = x["uuid"]
+                made = at
+        return best
+
     async def find(self):
-        t = await workpeg.get_tables(ROOMS_NS)
-        self.rooms_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(ROUTER_NS)
-        self.router_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(TYPES_NS)
-        self.types_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(CONFIG_NS)
-        self.config_t = t[0]["uuid"] if len(t) > 0 else ""
-        t = await workpeg.get_tables(PROTECTION_NS)
-        self.prot_t = t[0]["uuid"] if len(t) > 0 else ""
+        self.rooms_t = self.pick(await workpeg.get_tables(ROOMS_NS))
+        self.router_t = self.pick(await workpeg.get_tables(ROUTER_NS))
+        self.types_t = self.pick(await workpeg.get_tables(TYPES_NS))
+        self.config_t = self.pick(await workpeg.get_tables(CONFIG_NS))
+        self.prot_t = self.pick(await workpeg.get_tables(PROTECTION_NS))
         self.needs_setup = self.rooms_t == "" or self.router_t == ""
 
     async def load(self):
@@ -156,6 +179,35 @@ class RoomsPage(App):
         except Exception as e:
             print(f"router sync failed: {e.message}")
         self.syncing = False
+
+    def plain(self, text):
+        """A room password as the guest types it. The function stores it as
+        "~1", a shift character, then each character moved along PRINTABLE
+        by the shift plus its place; this moves each one back. Not
+        encryption: it keeps passwords out of the table's search."""
+        t = f"{text or ''}"
+        if len(t) < 3 or t[:2] != "~1":
+            return t
+        n = len(PRINTABLE)
+        shift = -1
+        for k in range(n):
+            if shift == -1 and PRINTABLE[k] == t[2]:
+                shift = k
+        if shift == -1:
+            return t
+        out = ""
+        i = 0
+        for ch in t[3:]:
+            at = -1
+            for k in range(n):
+                if at == -1 and PRINTABLE[k] == ch:
+                    at = k
+            if at == -1:
+                out = out + ch
+            else:
+                out = out + PRINTABLE[(at - shift - i + 2 * n) % n]
+            i += 1
+        return out
 
     def ms(self, value):
         if value:
@@ -236,6 +288,8 @@ class RoomsPage(App):
         overdue = 0
         for r in self.rows:
             d = r["data"]
+            if d.get("status", "") == "removed":
+                continue          # being removed; its row goes next
             num = d.get("room_number", "")
             fl = d.get("floor", "")
             if fl not in floors:
@@ -248,9 +302,13 @@ class RoomsPage(App):
             late = (not vacant) and out_ms > 0 and out_ms < now
             wifi_on = d.get("wifi_username", "") != ""
             n = self.devices.get(num, {}).get("devices", 0)
-            guard = self.devices.get(num, {}).get("protection",
-                                                  "unrestricted") or \
-                "unrestricted"
+            # The room's own record of its protection is the truth: it is
+            # saved only once the router has the rules. 1.0.1 tables have
+            # no such column, so the router's last report stands in.
+            guard = d.get("protection", "") or ""
+            if guard == "":
+                guard = self.devices.get(num, {}).get(
+                    "protection", "unrestricted") or "unrestricted"
             limit = self.device_limit(kind)
             if vacant:
                 vacant_rooms.append({"value": num, "label": f"Room {num}",
@@ -270,7 +328,7 @@ class RoomsPage(App):
                 "wifi_on": wifi_on, "online": n > 0,
                 "over_limit": limit > 0 and n > limit,
                 "devices": "—" if vacant or not wifi_on else f"{n} / {limit}",
-                "password": d.get("wifi_password", ""),
+                "password": self.plain(d.get("wifi_password", "")),
                 "checkout": checkout,
                 "late_by": clock.format(out_ms, "relative") if late else "",
                 "protection": guard,
@@ -363,8 +421,10 @@ class RoomsPage(App):
         self.extra = "24"
         self.transfer_to = (self.vacant_options[0]["value"]
                             if len(self.vacant_options) > 0 else "")
-        current = self.devices.get(self.target_room, {}).get(
-            "protection", "unrestricted") or "unrestricted"
+        current = d.get("protection", "") or ""
+        if current == "":
+            current = self.devices.get(self.target_room, {}).get(
+                "protection", "unrestricted") or "unrestricted"
         self.protect_choice = current
         if kind == "check_out":
             self.dialog_title = f"Check out room {self.target_room}?"
@@ -376,6 +436,8 @@ class RoomsPage(App):
             self.dialog_title = f"Add more time to room {self.target_room}"
         elif kind == "protect":
             self.dialog_title = f"Kids' protection for room {self.target_room}"
+        elif kind == "remove_room":
+            self.dialog_title = f"Remove room {self.target_room}?"
         else:
             self.dialog_title = f"Move {self.target_guest} to another room"
         self.dialog = kind
@@ -432,7 +494,9 @@ class RoomsPage(App):
                   "page.", kind="warning")
             return
         d = row["data"]
-        # data is replaced whole on update: send every column.
+        # data is replaced whole on update: send every column. The hook
+        # decides on the stored row and returns the whole new row; these
+        # copies only matter if the platform ever saved without it.
         data = {
             "room_number": d.get("room_number", ""),
             "floor": d.get("floor", ""),
@@ -447,6 +511,10 @@ class RoomsPage(App):
             "pending_action": pending,
             "action_arg": "",
         }
+        if "protection" in d:
+            data["protection"] = d.get("protection", "") or ""
+        if "credential_id" in d:
+            data["credential_id"] = d.get("credential_id", "") or ""
         if pending == "check_in":
             h = self.hours_value(self.hours)
             if self.guest_name.strip() == "":
@@ -481,9 +549,11 @@ class RoomsPage(App):
             data["action_arg"] = self.protect_choice
         self.busy = True
         room = d.get("room_number", "")
+        url = (f"/v1/businesses/{self.biz}/tables/{self.rooms_t}/rows/"
+               f"{row['id']}/")
         try:
-            saved = await workpeg.update_row(self.rooms_t, row["id"],
-                                             {"data": data})
+            saved = await workpeg.patch_protected(
+                url, {"data": data}, if_match=row.get("fingerprint", None))
             out = saved["data"]
             if out.get("pending_action", "") != "":
                 # The platform saved it without running the hook: put the
@@ -494,7 +564,13 @@ class RoomsPage(App):
                       "changed. Please try again in a moment.",
                       kind="danger")
             else:
-                toast(out.get("action_arg", "") or "Done.", kind="success")
+                if pending == "remove_room":
+                    # The hook checked it is empty and that a manager asked;
+                    # now the row itself goes.
+                    await self.delete_room(row["id"], room)
+                else:
+                    toast(out.get("action_arg", "") or "Done.",
+                          kind="success")
                 self.dialog = ""
                 if pending == "check_in" or pending == "rotate":
                     self.open_card(room)
@@ -502,10 +578,50 @@ class RoomsPage(App):
                     self.open_card(self.transfer_to)
             await self.load()
         except Exception as e:
-            toast(self.friendly(e.message), kind="danger")
+            if e.status == 409:
+                toast(f"Someone changed room {room} a moment ago, so "
+                      f"nothing was done. Here is the room as it is now; "
+                      f"please try again if you still need to.",
+                      kind="warning")
+                self.dialog = ""
+                await self.load()
+            else:
+                toast(self.friendly(e.message), kind="danger")
         self.busy = False
 
+    async def delete_room(self, row_id, room):
+        try:
+            await workpeg.delete_row(self.rooms_t, row_id)
+            toast(f"Room {room} removed", kind="success")
+        except Exception as e:
+            # A delete answers 204 with no body, which the helper may try to
+            # read as JSON: that error means it worked.
+            if "JSON" in e.message:
+                toast(f"Room {room} removed", kind="success")
+            else:
+                toast(f"Room {room} is marked removed, but its row couldn't "
+                      f"be deleted: {self.friendly(e.message)}",
+                      kind="danger")
+
     # ---- view -----------------------------------------------------------
+
+    async def refresh(self):
+        """The Refresh button: read the router now, not the shared answer
+        the minute's poll gets."""
+        if self.syncing or self.needs_setup or self.status_id == 0:
+            return
+        self.syncing = True
+        try:
+            saved = await workpeg.update_row(self.router_t, self.status_id, {
+                "data": {"kind": "router", "pending_action": "sync_now"},
+            })
+            self.devices = json.loads(
+                saved["data"].get("devices_json", "") or "{}")
+            self.rows = await workpeg.get_rows(self.rooms_t, limit=500)
+            self.derive()
+        except Exception as e:
+            toast(self.friendly(e.message), kind="danger")
+        self.syncing = False
 
     def refresh_button(self):
         if self.syncing:
@@ -513,7 +629,7 @@ class RoomsPage(App):
                           visible=not self.needs_setup)
         else:
             return Button("Refresh", icon="refresh", variant="outline-gray",
-                          on_click=self.poll,
+                          on_click=self.refresh,
                           visible=not self.needs_setup)
 
     def friendly(self, raw):
@@ -701,8 +817,15 @@ class RoomsPage(App):
         a divider. Each opens its own dialog, so nothing happens from the
         menu alone."""
         if v["vacant"]:
-            return Button("Give WiFi", icon="wifi", variant="outline-gray",
-                          on_click=lambda: self.open_check_in(v["room"]))
+            return Row(
+                Button("Give WiFi", icon="wifi", variant="outline-gray",
+                       on_click=lambda: self.open_check_in(v["room"])),
+                Button("Remove", icon="trash", variant="ghost-gray",
+                       title="Remove this room (managers only)",
+                       on_click=lambda: self.open_dialog("remove_room",
+                                                         v["id"])),
+                gap=4, align="center",
+            )
         else:
             return Menu(
                 Button("Manage", icon="chevron-down", icon_position="right",
@@ -850,6 +973,17 @@ class RoomsPage(App):
                      f"on later.", variant="muted"),
                 Row(Spacer(), self.cancel_button(),
                     self.danger_button("Turn Off WiFi", "revoke_wifi"),
+                    gap=8),
+                gap=16,
+            )
+        elif self.dialog == "remove_room":
+            return Column(
+                Text(f"Room {self.target_room} leaves Hi-Fi's list. Only a "
+                     f"manager can remove a room, and only while it has no "
+                     f"guest. You can add it again in Settings.",
+                     variant="muted"),
+                Row(Spacer(), self.cancel_button(),
+                    self.danger_button("Remove Room", "remove_room"),
                     gap=8),
                 gap=16,
             )

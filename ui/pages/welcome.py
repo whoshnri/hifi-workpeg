@@ -16,6 +16,10 @@ from components import EmptyState, ErrorState, LoadingState, PageBody
 ROOMS_NS = "hifi-guest-rooms"
 TYPES_NS = "hifi-room-types"
 CONFIG_NS = "hifi-config"
+# The characters a room password can use, in the order the function's
+# scramble() counts them (chr 33 to 126). The compiled subset has no chr().
+PRINTABLE = ("!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+             "[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~")
 
 
 class WelcomePage(App):
@@ -45,6 +49,19 @@ class WelcomePage(App):
         store.page_title = f"WiFi card · Room {number}"
         await self.load()
 
+    def pick(self, tables):
+        """Hi-Fi's table among those with its label: the first one made.
+        Anyone can make a table with the same label, so the newest is
+        never trusted (the function picks the same one)."""
+        best = ""
+        made = ""
+        for x in tables:
+            at = x.get("created_at", "") or ""
+            if best == "" or (at != "" and (made == "" or at < made)):
+                best = x["uuid"]
+                made = at
+        return best
+
     async def settle(self):
         """Wait one tick. A state change while the page's first draw is
         still running re-renders the shell, which clears the outlet, and the
@@ -60,8 +77,7 @@ class WelcomePage(App):
     async def load(self):
         try:
             if self.rooms_t == "":
-                t = await workpeg.get_tables(ROOMS_NS)
-                self.rooms_t = t[0]["uuid"] if len(t) > 0 else ""
+                self.rooms_t = self.pick(await workpeg.get_tables(ROOMS_NS))
                 self.needs_setup = self.rooms_t == ""
             if self.rooms_t != "":
                 rows = await workpeg.get_rows(self.rooms_t, limit=500)
@@ -82,10 +98,39 @@ class WelcomePage(App):
         self.loading = True
         await self.load()
 
+    def plain(self, text):
+        """A room password as the guest types it. The function stores it as
+        "~1", a shift character, then each character moved along PRINTABLE
+        by the shift plus its place; this moves each one back. Not
+        encryption: it keeps passwords out of the table's search."""
+        t = f"{text or ''}"
+        if len(t) < 3 or t[:2] != "~1":
+            return t
+        n = len(PRINTABLE)
+        shift = -1
+        for k in range(n):
+            if shift == -1 and PRINTABLE[k] == t[2]:
+                shift = k
+        if shift == -1:
+            return t
+        out = ""
+        i = 0
+        for ch in t[3:]:
+            at = -1
+            for k in range(n):
+                if at == -1 and PRINTABLE[k] == ch:
+                    at = k
+            if at == -1:
+                out = out + ch
+            else:
+                out = out + PRINTABLE[(at - shift - i + 2 * n) % n]
+            i += 1
+        return out
+
     def show_room(self, d):
         self.guest = d.get("guest_name", "")
         self.username = d.get("wifi_username", "")
-        self.password = d.get("wifi_password", "")
+        self.password = self.plain(d.get("wifi_password", ""))
         until = d.get("check_out_time", "")
         self.valid_until = (clock.format(dates.to_epoch(until[:19], "UTC"),
                                          "datetime") if until else "—")
@@ -98,7 +143,7 @@ class WelcomePage(App):
         and device cap from its room type."""
         t = await workpeg.get_tables(CONFIG_NS)
         if len(t) > 0:
-            cfg = await workpeg.get_rows(t[0]["uuid"], limit=1)
+            cfg = await workpeg.get_rows(self.pick(t), limit=1)
             if len(cfg) > 0:
                 self.ssid = cfg[0]["data"].get("wifi_network", "") or \
                     "the hotel WiFi"
@@ -106,7 +151,7 @@ class WelcomePage(App):
         self.perks = ""
         t = await workpeg.get_tables(TYPES_NS)
         if len(t) > 0:
-            types = await workpeg.get_rows(t[0]["uuid"], limit=200)
+            types = await workpeg.get_rows(self.pick(t), limit=200)
             spec = next((x["data"] for x in types if
                          (x["data"].get("name", "") or "").lower() == kind),
                         None)
