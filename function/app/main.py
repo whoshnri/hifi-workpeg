@@ -3287,8 +3287,13 @@ def run_hook(context, payload):
     if context.get("actor") == "inbound":
         raise HiFiError("Hi-Fi's tables don't take rows from outside "
                         "services.")
-    pending = str(payload.get("pending_action") or "").strip()
+    event = str(context.get("event") or "")
+    if event == "post_delete":
+        return None                     # nothing to do once the row is gone
     ctx = Ctx(context)
+    if event == "pre_delete":
+        return room_delete_hook(ctx, context, payload)
+    pending = str(payload.get("pending_action") or "").strip()
     if table_is(ctx, context, "rooms"):
         return room_hook(ctx, context, payload, pending)
     if not table_is(ctx, context, "router_status"):
@@ -3496,6 +3501,23 @@ def room_hook(ctx, context, payload, pending):
     room["pending_action"] = ""
     room["action_arg"] = result["message"]     # the page toasts this
     return ctx.fit_room(room)
+
+
+def room_delete_hook(ctx, context, payload):
+    """A pre-delete on the rooms table. With this hook a manager can delete
+    a vacant room, not only the table's owner; nobody can delete a room
+    that has a guest. The room's leftover login goes from the router first.
+    A room the page already took out ("remove_room") goes as it is. The row
+    is locked while this runs, so nothing here writes it."""
+    if not table_is(ctx, context, "rooms"):
+        raise HiFiError("Hi-Fi doesn't delete rows from this table. Please "
+                        "remove Hi-Fi's delete hook from it.")
+    ctx.require_manager()
+    room = room_record(payload)
+    if room["status"] == "removed":
+        return None
+    do_remove_room(ctx, room)
+    return None
 
 
 def status_row(ctx):

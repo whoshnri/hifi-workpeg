@@ -91,6 +91,7 @@ class SetupPage(App):
     loading = State(True)
     error = State("")
     missing = State(False)
+    table_problem = State("")       # a guarded table without Hi-Fi's columns
     creating = State(False)
     busy = State(False)
     complete = State(False)
@@ -324,6 +325,9 @@ class SetupPage(App):
                 if self.complete:
                     store.page_title = "Settings"
                     set_title("Hi-Fi · Settings")
+                    self.table_problem = ""
+                else:
+                    self.table_problem = await self.check_tables()
             self.error = ""
         except Exception as e:
             if self.error != self.friendly(e.message):      # once per new error
@@ -477,6 +481,74 @@ class SetupPage(App):
             i += 1
         return out
 
+    # ---- checking the guarded tables -----------------------------------------
+
+    def column_problem(self, table, want, optional, what):
+        """"" when a guarded table has exactly the columns Hi-Fi expects
+        (id:type), else why not. Until Hi-Fi's hook is on a table, anyone
+        who can write to it can change its columns, and the hook only judges
+        the columns it knows. A table from before 1.0.2 may lack the
+        columns in optional; the function handles that."""
+        have = []
+        names = {}
+        for c in table.get("columns", []) or []:
+            key = f"{c.get('id', '')}:{c.get('type', '')}"
+            have.append(key)
+            names[key] = c.get("name", "") or c.get("id", "")
+        for w in want:
+            if not (w in have) and not (w in optional):
+                return (f"Hi-Fi's {what} table is missing a column Hi-Fi "
+                        f"needs, or has it as another type, so Setup "
+                        f"stopped there. Ask the business owner to remove "
+                        f"that table in Workpeg, then run Setup again.")
+        for h in have:
+            if not (h in want):
+                return (f"Hi-Fi's {what} table has a column Hi-Fi didn't "
+                        f"make (\"{names[h]}\"), so Setup stopped there. "
+                        f"Someone may have changed the table before Hi-Fi's "
+                        f"guard was on it. Ask the business owner to remove "
+                        f"that table in Workpeg, then run Setup again.")
+        return ""
+
+    async def check_tables(self):
+        """Check the columns of the two tables that run Hi-Fi's hook, before
+        Setup goes on. Returns "" when both are as Hi-Fi made them."""
+        if self.rooms_t == "" or self.router_t == "":
+            return ""
+        rooms = await workpeg.get_table(self.rooms_t)
+        problem = self.column_problem(rooms, [
+            "room_number:text", "floor:text", "room_type:text",
+            "guest_name:text", "status:text", "wifi_username:text",
+            "wifi_password:text", "check_in_time:text",
+            "check_out_time:text", "validity_hours:number",
+            "pending_action:text", "action_arg:text", "protection:text",
+            "credential_id:text"],
+            ["protection:text", "credential_id:text"], "rooms")
+        if problem != "":
+            return problem
+        router = await workpeg.get_table(self.router_t)
+        return self.column_problem(router, [
+            "kind:text", "pending_action:text", "identity:text",
+            "board:text", "version:text", "uptime:text",
+            "devices_json:text", "flags_json:text", "checked_at:text",
+            "last_error:text", "last_result:text", "reachable:boolean",
+            "cpu_load:number", "free_memory:number", "total_memory:number",
+            "router_users:number", "active_sessions:number"],
+            [], "router status")
+
+    async def recheck(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            await self.find()
+            self.table_problem = await self.check_tables()
+            if self.table_problem == "":
+                await self.load()
+        except Exception as e:
+            toast(self.friendly(e.message), kind="danger")
+        self.busy = False
+
     # ---- creating the tables ------------------------------------------------
 
     def text_cols(self, names):
@@ -504,7 +576,7 @@ class SetupPage(App):
                 await workpeg.create_table({
                     "name": "Hi-Fi rooms", "namespace": ROOMS_NS,
                     "alias": "guest_rooms", "permission": "760",
-                    "pre_save_hook": HOOK,
+                    "pre_save_hook": HOOK, "pre_delete_hook": HOOK,
                     "columns": [
                         {"id": "room_number", "name": "Room", "type": "text",
                          "position": 1000, "required": True},
@@ -630,7 +702,12 @@ class SetupPage(App):
                     "data": {"kind": "router", "pending_action": ""},
                     "position": 1000,
                 })
-            await self.load()
+            await self.find()
+            self.table_problem = await self.check_tables()
+            if self.table_problem != "":
+                toast(self.table_problem, kind="danger")
+            else:
+                await self.load()
         except Exception as e:
             await self.find()          # someone may have made it meanwhile
             toast(self.friendly(e.message), kind="danger")
@@ -1730,6 +1807,13 @@ class SetupPage(App):
             return ErrorState(
                 Button("Try again", variant="outline-gray", icon="refresh",
                        on_click=self.retry),
+            )
+        elif self.table_problem != "":
+            return EmptyState(
+                "alert-triangle", "Hi-Fi's tables need a look",
+                self.table_problem,
+                Button("Check again", variant="outline-gray",
+                       icon="refresh", on_click=self.recheck),
             )
         elif self.missing and not self.can_setup:
             return self.owner_only("Hi-Fi isn't set up here yet")
